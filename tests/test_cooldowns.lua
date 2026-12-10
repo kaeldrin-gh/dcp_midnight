@@ -52,8 +52,12 @@ local function setup(settings, characterSettings, nativeSettings)
     function methods:RegisterEvent(event) self.events[event] = true end
     function methods:RegisterUnitEvent(event, ...) self.events[event] = {...} end
     function methods:UnregisterEvent(event) self.events[event] = nil end
-    function methods:GetWidth() return 1920 end
-    function methods:GetHeight() return 1080 end
+    function methods:GetWidth() return rawget(self, "width") or 1920 end
+    function methods:GetHeight() return rawget(self, "height") or 1080 end
+    function methods:SetWidth(value) self.width = value end
+    function methods:SetHeight(value) self.height = value end
+    function methods:GetLeft() return rawget(self, "left") or 0 end
+    function methods:GetBottom() return rawget(self, "bottom") or 0 end
     function methods:GetEffectiveScale() return 1 end
     function methods:SetBackdrop(value) self.backdrop = value end
     function methods:SetBackdropColor(...) self.backdropColor = {...} end
@@ -70,6 +74,18 @@ local function setup(settings, characterSettings, nativeSettings)
         local texture = frame()
         if self == state.frames[1] then state.icon = texture end
         return texture
+    end
+    function methods:CreateMaskTexture()
+        local mask = frame()
+        if self == state.frames[1] then state.mask = mask end
+        return mask
+    end
+    function methods:AddMaskTexture(mask)
+        if not rawget(self, "masks") then self.masks = {} end
+        self.masks[mask] = true
+    end
+    function methods:RemoveMaskTexture(mask)
+        if rawget(self, "masks") then self.masks[mask] = nil end
     end
     function methods:SetChecked(value) self.checked = value end
     function methods:GetChecked() return rawget(self, "checked") end
@@ -90,6 +106,8 @@ local function setup(settings, characterSettings, nativeSettings)
         if self == state.icon and value then table.insert(state.pulses, value) end
     end
     function methods:GetTexture() return rawget(self, "texture") end
+    function methods:SetTexCoord(...) self.texCoord = {...} end
+    function methods:GetTexCoord() return unpack(rawget(self, "texCoord") or {0, 1, 0, 1}) end
     env.UIParent = frame()
     env.CreateFrame = function(kind, name, parent, template)
         local f = frame(name)
@@ -102,7 +120,8 @@ local function setup(settings, characterSettings, nativeSettings)
     end
     env.getglobal = function(name) return env[name] end
     env.ceil = math.ceil
-    env.PlaySound = function() end
+    state.sounds = {}
+    env.PlaySound = function(id, channel) table.insert(state.sounds, {id = id, channel = channel}) end
     env.print = function(message) table.insert(state.messages, message) end
     state.cursorCleared=0
     state.missingSpells={}
@@ -127,6 +146,7 @@ local function setup(settings, characterSettings, nativeSettings)
     end
     env.SlashCmdList, env.UISpecialFrames = {}, {}
     env.IsInInstance = function() return false, "none" end
+    env.InCombatLockdown = function() return state.inCombat == true end
     env.Enum = {SpellBookSpellBank = {Player = 0, Pet = 1}}
     env.issecretvalue = function(value) return type(value) == "table" and rawget(value, "secret") == true end
     local function numericCooldown(data)
@@ -732,11 +752,11 @@ test("floating Unlock locks and hides the icon on its second click", function()
     s:options()
     local button = s.env.DCP_OptionsFrameButton3
     button.scripts.OnClick(button)
-    assert(s.dcp:IsMouseEnabled() and s.dcp.alpha == 1 and button:GetText() == "Lock")
+    assert(s.dcp:IsMouseEnabled() and s.dcp.alpha == 0.7 and button:GetText() == "Lock")
     button.scripts.OnClick(button)
     assert(not s.dcp:IsMouseEnabled() and s.dcp.alpha == 0 and button:GetText() == "Unlock")
     button.scripts.OnClick(button)
-    assert(s.dcp:IsMouseEnabled() and s.dcp.alpha == 1)
+    assert(s.dcp:IsMouseEnabled() and s.dcp.alpha == 0.7)
 end)
 
 test("history and delayed Settings registration leave dcp standalone", function()
@@ -1182,6 +1202,143 @@ test("filter window uses an opaque solid background", function()
     local frame = s.private.FilterEditor.frame
     assert(frame.backdrop.bgFile == "Interface\\Buttons\\WHITE8X8")
     assert(frame.backdropColor[4] == 1)
+end)
+
+test("trim icon border is enabled by default, toggles cleanly, persists, and resets on Defaults", function()
+    local s = setup()
+    assert(s.env.DCP_Saved.trimIconBorder == true)
+    local l, r, t, b = s.icon:GetTexCoord()
+    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
+    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask] == true)
+
+    s:options()
+    local checkbox = s.env.DCP_OptionsFrameTrimBorderCheckButton
+    assert(checkbox:GetChecked() == true)
+
+    checkbox:SetChecked(false)
+    checkbox.scripts.OnClick(checkbox)
+    assert(s.env.DCP_Saved.trimIconBorder == false)
+    l, r, t, b = s.icon:GetTexCoord()
+    assert(l == 0 and r == 1 and t == 0 and b == 1)
+    assert(not (rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask]))
+
+    local reloaded = setup(s.env.DCP_Saved, s.env.DCP_SavedPerCharacter)
+    assert(reloaded.env.DCP_Saved.trimIconBorder == false)
+    l, r, t, b = reloaded.icon:GetTexCoord()
+    assert(l == 0 and r == 1 and t == 0 and b == 1)
+    assert(not (rawget(reloaded.icon, "masks") and rawget(reloaded.icon, "masks")[reloaded.mask]))
+
+    local defaultsButton = s.env.DCP_OptionsFrameButton4
+    defaultsButton.scripts.OnClick(defaultsButton)
+    assert(s.env.DCP_Saved.trimIconBorder == true and checkbox:GetChecked() == true)
+    l, r, t, b = s.icon:GetTexCoord()
+    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
+    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask] == true)
+end)
+
+test("only in combat suppresses out-of-combat pulses while still allowing in-combat pulses and Test preview", function()
+    local s = setup()
+    assert(s.env.DCP_Saved.onlyInCombat == false)
+    s:options()
+    local combatBox = s.env.DCP_OptionsFrameOnlyInCombatCheckButton
+    assert(combatBox:GetChecked() == false)
+
+    combatBox:SetChecked(true)
+    combatBox.scripts.OnClick(combatBox)
+    assert(s.env.DCP_Saved.onlyInCombat == true)
+
+    s.inCombat = false
+    s.spells[100] = cooldown(5)
+    s:cast(100); s:tick(7)
+    assert(#s.pulses == 0)
+
+    s.inCombat = true
+    s.spells[101] = {startTime = s.now, duration = 5, isActive = true, isEnabled = true}
+    s:cast(101); s:tick(7)
+    assert(#s.pulses == 1 and s.pulses[1] == 101)
+
+    s.inCombat = false
+    local testButton = s.env.DCP_OptionsFrameButton2
+    testButton.scripts.OnClick(testButton)
+    s:tick(0.2)
+    assert(#s.pulses == 2)
+
+    local spellNameBox = s.env.DCP_OptionsFrameSpellNameCheckButton
+    spellNameBox:SetChecked(true)
+    spellNameBox.scripts.OnClick(spellNameBox)
+    local defaultsButton = s.env.DCP_OptionsFrameButton4
+    defaultsButton.scripts.OnClick(defaultsButton)
+    assert(s.env.DCP_Saved.onlyInCombat == false and combatBox:GetChecked() == false)
+    assert(s.env.DCP_Saved.showSpellName == false and spellNameBox:GetChecked() == false)
+end)
+
+test("drag stop snaps near screen center and right-click while unlocked centers the icon", function()
+    local s = setup()
+    s.dcp:SetWidth(80)
+    s.dcp:SetHeight(80)
+    -- Screen center is (960, 540); left=925 -> center x=965 (within 8px), bottom=504 -> center y=544 (within 8px)
+    s.dcp.left, s.dcp.bottom = 925, 504
+    s.dcp.scripts.OnDragStop(s.dcp)
+    assert(s.env.DCP_Saved.x == 960 and s.env.DCP_Saved.y == 540)
+
+    -- Outside snap threshold keeps dragged coordinates
+    s.dcp.left, s.dcp.bottom = 400, 300
+    s.dcp.scripts.OnDragStop(s.dcp)
+    assert(s.env.DCP_Saved.x == 440 and s.env.DCP_Saved.y == 340)
+
+    -- Right-click when locked does nothing; when unlocked re-centers
+    s.dcp.scripts.OnMouseUp(s.dcp, "RightButton")
+    assert(s.env.DCP_Saved.x == 440 and s.env.DCP_Saved.y == 340)
+    s.dcp:EnableMouse(true)
+    s.dcp.scripts.OnMouseUp(s.dcp, "RightButton")
+    assert(s.env.DCP_Saved.x == 960 and s.env.DCP_Saved.y == 540)
+end)
+
+test("dcp help prints command usage without opening options", function()
+    local s = setup()
+    s:command("help")
+    assert(#s.messages >= 4)
+    assert(s.messages[1]:find("DCP commands"))
+    assert(not s.env.DCP_OptionsFrame)
+end)
+
+test("max opacity updates unlocked preview live and play sound fires once per pulse", function()
+    local s = setup()
+    s:options()
+    local unlock = s.env.DCP_OptionsFrameButton3
+    unlock.scripts.OnClick(unlock)
+    assert(s.dcp:IsMouseEnabled() and s.dcp.alpha == 0.7)
+
+    local opacitySlider = s.env.DCP_OptionsFrameSlider4
+    opacitySlider:SetValue(0.4)
+    assert(s.dcp.alpha == 0.4)
+
+    unlock.scripts.OnClick(unlock)
+    assert(not s.dcp:IsMouseEnabled())
+
+    local soundBtn = s.env.DCP_OptionsFramePulseSoundButton
+    assert(s.env.DCP_Saved.pulseSound == "none" and soundBtn:GetText() == "None")
+    s.sounds = {}
+    s.spells[100] = cooldown(5)
+    s:cast(100); s:tick(7)
+    assert(#s.pulses == 1 and #s.sounds == 0)
+
+    -- Selecting next sound previews it immediately and plays it on the next pulse
+    soundBtn.scripts.OnClick(soundBtn)
+    assert(s.env.DCP_Saved.pulseSound == "chime" and soundBtn:GetText() == "Chime")
+    assert(#s.sounds == 1 and s.sounds[1].id == 3081)
+    soundBtn.scripts.OnClick(soundBtn)
+    assert(s.env.DCP_Saved.pulseSound == "ping" and soundBtn:GetText() == "Ping")
+    assert(#s.sounds == 2 and s.sounds[2].id == 3175)
+
+    s.sounds = {}
+    s.spells[101] = {startTime = s.now, duration = 5, isActive = true, isEnabled = true}
+    s:cast(101); s:tick(7)
+    assert(#s.pulses == 2 and #s.sounds == 1 and s.sounds[1].id == 3175)
+
+    local defaultsButton = s.env.DCP_OptionsFrameButton4
+    defaultsButton.scripts.OnClick(defaultsButton)
+    assert(s.env.DCP_Saved.pulseSound == "none" and soundBtn:GetText() == "None")
 end)
 
 print(string.format("%d cooldown tests passed", passed))

@@ -1,11 +1,27 @@
 local addonName, addon = ...
 addon = addon or {}
-local fadeInTime, fadeOutTime, maxAlpha, animScale, iconSize, holdTime, showSpellName, ignoredSpells, invertIgnored, remainingCooldownWhenNotified
+local fadeInTime, fadeOutTime, maxAlpha, animScale, iconSize, holdTime, showSpellName, trimIconBorder, onlyInCombat, pulseSoundID, ignoredSpells, invertIgnored, remainingCooldownWhenNotified
 local spellCooldowns, itemCooldowns, animating, spellWatching, itemWatching = { }, { }, { }, { }, { }
 local GetTime = GetTime
 local unpack = unpack or table.unpack
 local OnUpdate
 local MINIMUM_FLASH_COOLDOWN = 2.0
+local ICON_BORDER_INSET = 0.11
+local CENTER_SNAP_DISTANCE = 8
+local PULSE_SOUNDS = {
+    { key = "none",  label = "None",         id = nil },
+    { key = "chime", label = "Chime",        id = (SOUNDKIT and SOUNDKIT.TELL_MESSAGE) or 3081 },
+    { key = "ping",  label = "Ping",         id = (SOUNDKIT and SOUNDKIT.MAP_PING) or 3175 },
+    { key = "bell",  label = "Bell",         id = (SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_3) or 12867 },
+    { key = "ready", label = "Ready Check",  id = (SOUNDKIT and SOUNDKIT.READY_CHECK) or 8960 },
+    { key = "horn",  label = "Raid Warning", id = (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959 },
+}
+local function GetPulseSoundOption(key)
+    for _, option in ipairs(PULSE_SOUNDS) do
+        if option.key == key then return option end
+    end
+    return PULSE_SOUNDS[1]
+end
 local IsEquippedTrinketReady
 local showPetCooldowns
 local runtimer = 0
@@ -35,7 +51,10 @@ local defaultSettings = {
     iconSize = 75,
     holdTime = 0,
     petOverlay = {1,1,1},
-    showSpellName = nil,
+    showSpellName = false,
+    trimIconBorder = true,
+    onlyInCombat = false,
+    pulseSound = "none",
     x = UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
     y = UIParent:GetHeight()*UIParent:GetEffectiveScale()/2,
     remainingCooldownWhenNotified = 0
@@ -56,13 +75,45 @@ DCP:SetScript("OnEvent", function(self, event, ...)
 end)
 DCP:SetMovable(true)
 DCP:RegisterForDrag("LeftButton")
+local function GetScreenCenter()
+    return UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
+           UIParent:GetHeight()*UIParent:GetEffectiveScale()/2
+end
+
+local function CenterPulseFrame()
+    local centerX, centerY = GetScreenCenter()
+    DCP_Saved.x = centerX
+    DCP_Saved.y = centerY
+    DCP:ClearAllPoints()
+    DCP:SetPoint("CENTER", UIParent, "BOTTOMLEFT", DCP_Saved.x, DCP_Saved.y)
+end
+
 DCP:SetScript("OnDragStart", function(self) self:StartMoving() end)
 DCP:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
-    DCP_Saved.x = self:GetLeft()+self:GetWidth()/2
-    DCP_Saved.y = self:GetBottom()+self:GetHeight()/2
+    local x = self:GetLeft()+self:GetWidth()/2
+    local y = self:GetBottom()+self:GetHeight()/2
+    local centerX, centerY = GetScreenCenter()
+    if math.abs(x - centerX) <= CENTER_SNAP_DISTANCE then x = centerX end
+    if math.abs(y - centerY) <= CENTER_SNAP_DISTANCE then y = centerY end
+    DCP_Saved.x = x
+    DCP_Saved.y = y
     self:ClearAllPoints()
     self:SetPoint("CENTER",UIParent,"BOTTOMLEFT",DCP_Saved.x,DCP_Saved.y)
+end)
+DCP:SetScript("OnMouseUp", function(self, button)
+    if button == "RightButton" and self:IsMouseEnabled() then
+        CenterPulseFrame()
+    end
+end)
+DCP:SetScript("OnEnter", function(self)
+    if self:IsMouseEnabled() then
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+        GameTooltip:SetText("Drag to move. Right-click to center.")
+    end
+end)
+DCP:SetScript("OnLeave", function()
+    GameTooltip:Hide()
 end)
 DCP.TextFrame = DCP:CreateFontString(nil, "ARTWORK")
 DCP.TextFrame:SetFont(STANDARD_TEXT_FONT, 14, "OUTLINE")
@@ -74,6 +125,14 @@ DCP.TextFrame:SetTextColor(1,1,1)
 
 local DCPT = DCP:CreateTexture(nil,"BACKGROUND")
 DCPT:SetAllPoints(DCP)
+
+local DCPT_Mask
+local maskApplied = false
+if DCP.CreateMaskTexture and DCPT.AddMaskTexture and DCPT.RemoveMaskTexture then
+    DCPT_Mask = DCP:CreateMaskTexture()
+    DCPT_Mask:SetAllPoints(DCPT)
+    DCPT_Mask:SetTexture("Interface\\AddOns\\" .. addonName .. "\\Media\\RoundedMask.tga", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+end
 
 -----------------------
 -- Utility Functions --
@@ -108,6 +167,10 @@ local function memoize(f)
     return memoized
 end
 
+local function IsInCombat()
+    return InCombatLockdown and InCombatLockdown() == true
+end
+
 local function RefreshLocals()
     fadeInTime = DCP_Saved.fadeInTime
     fadeOutTime = DCP_Saved.fadeOutTime
@@ -116,8 +179,29 @@ local function RefreshLocals()
     iconSize = DCP_Saved.iconSize
     holdTime = DCP_Saved.holdTime
     showSpellName = DCP_Saved.showSpellName
+    trimIconBorder = DCP_Saved.trimIconBorder == true
+    onlyInCombat = DCP_Saved.onlyInCombat == true
+    pulseSoundID = GetPulseSoundOption(DCP_Saved.pulseSound).id
     remainingCooldownWhenNotified = DCP_Saved.remainingCooldownWhenNotified
     showPetCooldowns = DCP_SavedPerCharacter.showPetCooldowns
+
+    if DCP:IsMouseEnabled() then
+        DCP:SetAlpha(maxAlpha)
+    end
+
+    if trimIconBorder then
+        DCPT:SetTexCoord(ICON_BORDER_INSET, 1 - ICON_BORDER_INSET, ICON_BORDER_INSET, 1 - ICON_BORDER_INSET)
+        if DCPT_Mask and not maskApplied then
+            DCPT:AddMaskTexture(DCPT_Mask)
+            maskApplied = true
+        end
+    else
+        DCPT:SetTexCoord(0, 1, 0, 1)
+        if DCPT_Mask and maskApplied then
+            DCPT:RemoveMaskTexture(DCPT_Mask)
+            maskApplied = false
+        end
+    end
 
     if not showPetCooldowns then
         -- Apply immediately, including casts already tracked and pulses queued
@@ -171,6 +255,9 @@ local function InitializeSavedVariables()
         DCP_SavedPerCharacter = {}
     end
 
+    if DCP_Saved.pulseSound == nil and DCP_Saved.playSound == true then
+        DCP_Saved.pulseSound = "chime"
+    end
     MergeTable(DCP_Saved, defaultSettings)
     MergeTable(DCP_SavedPerCharacter, defaultSettingsPerCharacter)
 
@@ -257,6 +344,7 @@ local function IsPulseFiltered(name, spellID, itemID)
 end
 
 local function QueueAnimation(texture, isPet, name, spellID, itemID)
+    if onlyInCombat and not IsInCombat() then return end
     if IsPulseFiltered(name, spellID, itemID) then return end
     if isPet and not showPetCooldowns then return end
     if texture and not IsAnimatingCooldownByName(name) then
@@ -916,6 +1004,9 @@ OnUpdate = function(_,update)
                 local texture = animating[1][1]
                 if texture then
                     DCPT:SetTexture(texture)
+                    if pulseSoundID and PlaySound then
+                        PlaySound(pulseSoundID, "Master")
+                    end
                     RecordPulse(animating[1])
                 else
                     DCPT:SetTexture(nil)
@@ -1102,6 +1193,12 @@ SlashCmdList["DOOMCOOLDOWNPULSE"] = function(message)
         wipe(recentPulses)
         print("DCP: Recent pulse history cleared.")
         return
+    elseif command == "help" or command == "?" then
+        print("DCP commands:")
+        print("  /dcp - Open options")
+        print("  /dcp filters - Open the spell/item filter editor")
+        print("  /dcp last - Show recent cooldown flashes (add 'clear' to reset)")
+        return
     end
     if command == "filters" then addon.FilterEditor:Open() return end
     DCP:OpenFloatingOptions()
@@ -1130,7 +1227,7 @@ function DCP:CreateOptionsFrame()
                 DCP:SetHeight(iconSize)
                 self:SetText("Lock")
                 DCP:SetScript("OnUpdate", nil)
-                DCP:SetAlpha(1)
+                DCP:SetAlpha(maxAlpha)
                 DCPT:SetTexture("Interface\\Icons\\Spell_Nature_Earthbind")
                 DCP:EnableMouse(true)
             else
@@ -1152,6 +1249,10 @@ function DCP:CreateOptionsFrame()
             DCP_OptionsFrameIgnoreTypeButtonWhitelist:SetChecked(false)
             DCP_OptionsFrameIgnoreTypeButtonBlacklist:SetChecked(true)
             DCP_OptionsFramePetPulsesCheckButton:SetChecked(DCP_SavedPerCharacter.showPetCooldowns)
+            DCP_OptionsFrameSpellNameCheckButton:SetChecked(DCP_Saved.showSpellName == true)
+            DCP_OptionsFrameTrimBorderCheckButton:SetChecked(DCP_Saved.trimIconBorder == true)
+            DCP_OptionsFrameOnlyInCombatCheckButton:SetChecked(DCP_Saved.onlyInCombat == true)
+            DCP_OptionsFramePulseSoundButton:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
             RefreshLocals()
             DCP:ClearAllPoints()
             DCP:SetPoint("CENTER",UIParent,"BOTTOMLEFT",DCP_Saved.x,DCP_Saved.y)
@@ -1166,7 +1267,7 @@ function DCP:CreateOptionsFrame()
       insets={left=11, right=12, top=12, bottom=11}
     })
     optionsframe:SetWidth(230)
-    optionsframe:SetHeight(660)
+    optionsframe:SetHeight(750)
     optionsframe:SetPoint("CENTER",UIParent)
     optionsframe:EnableMouse(true)
     optionsframe:SetMovable(true)
@@ -1274,8 +1375,74 @@ function DCP:CreateOptionsFrame()
         RefreshLocals()
     end)
 
+    local trimbordertext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
+    trimbordertext:SetPoint("TOPLEFT",spellnametext,"BOTTOMLEFT",0,-18)
+    trimbordertext:SetText("Trim icon border:")
+
+    local trimbordercbt = CreateFrame("CheckButton","DCP_OptionsFrameTrimBorderCheckButton",optionsframe,"UICheckButtonTemplate")
+    trimbordercbt:SetPoint("LEFT",trimbordertext,"RIGHT",6,0)
+    trimbordercbt:SetChecked(DCP_Saved.trimIconBorder == true)
+    trimbordercbt:SetScript("OnClick", function(self)
+        local newState = self:GetChecked() == true
+        self:SetChecked(newState)
+        DCP_Saved.trimIconBorder = newState
+        RefreshLocals()
+    end)
+
+    local onlycombattext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
+    onlycombattext:SetPoint("TOPLEFT",trimbordertext,"BOTTOMLEFT",0,-18)
+    onlycombattext:SetText("Only in combat:")
+
+    local onlycombatcbt = CreateFrame("CheckButton","DCP_OptionsFrameOnlyInCombatCheckButton",optionsframe,"UICheckButtonTemplate")
+    onlycombatcbt:SetPoint("LEFT",onlycombattext,"RIGHT",6,0)
+    onlycombatcbt:SetChecked(DCP_Saved.onlyInCombat == true)
+    onlycombatcbt:SetScript("OnClick", function(self)
+        local newState = self:GetChecked() == true
+        self:SetChecked(newState)
+        DCP_Saved.onlyInCombat = newState
+        RefreshLocals()
+    end)
+
+    local pulsesoundtext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
+    pulsesoundtext:SetPoint("TOPLEFT",onlycombattext,"BOTTOMLEFT",0,-18)
+    pulsesoundtext:SetText("Pulse sound:")
+
+    local pulsesoundbtn = CreateFrame("Button","DCP_OptionsFramePulseSoundButton",optionsframe,"UIPanelButtonTemplate")
+    pulsesoundbtn:SetPoint("LEFT",pulsesoundtext,"RIGHT",8,0)
+    pulsesoundbtn:SetSize(108,22)
+    pulsesoundbtn:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
+    local function SelectPulseSound(option)
+        DCP_Saved.pulseSound = option.key
+        pulsesoundbtn:SetText(option.label)
+        RefreshLocals()
+        if option.id and PlaySound then
+            PlaySound(option.id, "Master")
+        end
+    end
+    pulsesoundbtn:SetScript("OnClick", function(self)
+        if MenuUtil and MenuUtil.CreateContextMenu then
+            MenuUtil.CreateContextMenu(self, function(_, rootDescription)
+                for _, option in ipairs(PULSE_SOUNDS) do
+                    rootDescription:CreateRadio(option.label,
+                        function() return DCP_Saved.pulseSound == option.key end,
+                        function() SelectPulseSound(option) end
+                    )
+                end
+            end)
+        else
+            local nextIndex = 1
+            for i, option in ipairs(PULSE_SOUNDS) do
+                if option.key == DCP_Saved.pulseSound then
+                    nextIndex = (i % #PULSE_SOUNDS) + 1
+                    break
+                end
+            end
+            SelectPulseSound(PULSE_SOUNDS[nextIndex])
+        end
+    end)
+
     local ignoretext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
-    ignoretext:SetPoint("TOPLEFT",spellnametext,"BOTTOMLEFT",0,-18)
+    ignoretext:SetPoint("TOPLEFT",pulsesoundtext,"BOTTOMLEFT",0,-18)
     ignoretext:SetText("Filter spells:")
 
     local ignoretypebuttonblacklist = CreateFrame("Checkbutton","DCP_OptionsFrameIgnoreTypeButtonBlacklist",optionsframe,"UIRadioButtonTemplate")
@@ -1323,6 +1490,9 @@ function DCP:CreateOptionsFrame()
         end
         DCP_OptionsFramePetPulsesCheckButton:SetChecked(DCP_SavedPerCharacter.showPetCooldowns)
         DCP_OptionsFrameSpellNameCheckButton:SetChecked(DCP_Saved.showSpellName == true)
+        DCP_OptionsFrameTrimBorderCheckButton:SetChecked(DCP_Saved.trimIconBorder == true)
+        DCP_OptionsFrameOnlyInCombatCheckButton:SetChecked(DCP_Saved.onlyInCombat == true)
+        DCP_OptionsFramePulseSoundButton:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
         DCP_OptionsFrameIgnoreTypeButtonBlacklist:SetChecked(not DCP_SavedPerCharacter.invertIgnored)
         DCP_OptionsFrameIgnoreTypeButtonWhitelist:SetChecked(DCP_SavedPerCharacter.invertIgnored)
         DCP_OptionsFramePetColorBox:GetNormalTexture():SetVertexColor(unpack(DCP_Saved.petOverlay))
