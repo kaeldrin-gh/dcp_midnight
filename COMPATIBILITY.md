@@ -1,5 +1,46 @@
 # Retail compatibility candidate — 2026-11-05
 
+## Current 1.1.3 layout — single Settings launcher (2026-11-08)
+
+Supersedes the settings-layout experiments documented below. Settings → AddOns
+now contains only a large Open /dcp Options button. It calls Close(true) to skip
+the Game Menu and opens the existing floating window. All settings, Test,
+Unlock, and Defaults stay in that floating window; duplicated native controls
+and the scroll container have been removed. The version remains 1.1.3.
+
+All 35 relevant mocked checks pass. The runtime ZIP includes only the Lua,
+manifest, and icon. No cooldown logic or existing preferences were changed.
+
+## Version 1.1.3 — separate settings layouts (2026-11-08)
+
+Menu-return follow-up (version unchanged): Test, Unlock, and Open /dcp now call
+SettingsPanel:Close(true), skipping the transition back to the Game Menu.
+The old close behavior fails the new menu-return regression; all 40 mocked
+checks pass after the fix. The manifest remains 1.1.3 as requested.
+
+Restore /dcp as its movable standalone window. The Settings → AddOns category
+now has a separate wide page with an icon/header and Appearance, Timing, Pet
+abilities, and Spell filter sections. It uses ordinary Blizzard controls, with
+no embedded dialog border or Close button. The scroll area keeps all controls
+accessible. Test/Unlock close Settings so the preview can be seen and moved.
+
+Both views share callbacks and saved variables. Sliders, checkboxes, spell
+filters, color changes/cancellation, position state, and Defaults synchronize.
+The cooldown/GCD/pet/internal-spell logic is unchanged. All 37 mocked Lua 5.1
+checks pass. Native layout still requires in-game verification.
+
+## Version 1.1.2 — existing options in Settings (2026-11-08)
+
+Register the existing /dcp screen under Settings → AddOns → Doom CooldownPulse.
+The same controls, callbacks, and saved variables are embedded in a scrollable
+canvas so the whole screen remains accessible. /dcp opens its native category.
+Retain the standalone screen as a fallback when the Settings API is unavailable.
+Only initialize/register on this addon's ADDON_LOADED event.
+
+All 33 mocked Lua 5.1 checks pass, including five settings-integration checks.
+Verify the native layout, scrolling, Test/Unlock/Defaults, and /dcp in-game.
+Cooldown tracking, the GCD fix, pet toggle, and internal spell filter are unchanged.
+
 ## Version 1.1.1 — internal spell flash fix (2026-11-08)
 
 Exclude the internal Active Participant checks by spell ID across locales, and

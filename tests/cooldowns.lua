@@ -1,15 +1,22 @@
 local passed = 0
 local function reset()
     now = 100
+    Settings, SettingsPanel, GameMenuFrame = nil, nil, nil
+    DCP.settingsPanel, DCP.settingsCategory, DCP_OptionsFrame = nil, nil, nil
+    DCP.settingsOpenButton, DCP.syncingOptions = nil, false
+    DCP:EnableMouse(false)
+    openedSettingsID, settingsClosed = nil, nil
+    wipe(registeredSettings)
     wipe(spells); wipe(items); wipe(slots); wipe(spellNames)
     wipe(spellWatching); wipe(spellCooldowns)
-    wipe(itemWatching); wipe(itemCooldowns); wipe(animating)
+    wipe(itemWatching); wipe(itemCooldowns); wipe(animating); wipe(recentPulses); wipe(playedSounds)
     DCP_Saved, DCP_SavedPerCharacter = nil, nil
     InitializeSavedVariables()
     RefreshLocals()
     elapsed, runtimer = 0, 0
     DCPT:SetTexture(nil)
     actionType, actionID = nil, nil
+    inCombat = false
     secretOperations = 0
 end
 local function tick(time)
@@ -387,6 +394,245 @@ test("internal exclusion cannot be overridden by a whitelist", function()
     spells[603] = {startTime = 0, duration = 0, isActive = false}
     tick(130)
     assert(#animating == 1 and animating[1][1] == 603)
+end)
+
+test("Settings registers only a launcher without constructing the options dialog", function()
+    EnableSettings()
+    DCP:ADDON_LOADED("AnotherAddon")
+    assert(#registeredSettings == 0)
+    DCP:ADDON_LOADED("Doom_CooldownPulse_Midnight")
+    assert(#registeredSettings == 1 and DCP.settingsCategory.registered)
+    assert(DCP.settingsCategory.name == "Doom CooldownPulse")
+    assert(DCP_OptionsFrame == nil)
+    assert(DCP.settingsOpenButton:GetParent() == DCP.settingsPanel)
+    assert(DCP.settingsOpenButton:GetText() == "Open /dcp Options")
+    DCP:RegisterSettingsCategory()
+    assert(#registeredSettings == 1)
+end)
+
+test("slash command always opens its own standalone window", function()
+    EnableSettings()
+    DCP:RegisterSettingsCategory()
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    assert(DCP_OptionsFrame:GetParent() == UIParent and DCP_OptionsFrame.shown)
+    assert(openedSettingsID == nil)
+    local screen = DCP_OptionsFrame
+    DCP_OptionsFrameSlider1:SetValue(90)
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    assert(DCP_OptionsFrame == screen and DCP_Saved.iconSize == 90)
+end)
+
+test("Settings launcher closes Settings and skips the Game Menu", function()
+    EnableSettings()
+    DCP:RegisterSettingsCategory()
+    Settings.OpenToCategory(DCP.settingsCategory:GetID())
+    local button = DCP.settingsOpenButton
+    button:GetScript("OnClick")(button)
+    assert(not SettingsPanel.shown)
+    assert(not GameMenuFrame.shown, "Game Menu remains behind the dcp window")
+    assert(DCP_OptionsFrame.shown and DCP_OptionsFrame:GetParent() == UIParent)
+    local screen = DCP_OptionsFrame
+    DCP_OptionsFrameSlider1:SetValue(100)
+    local pet = DCP_OptionsFramePetPulsesCheckButton
+    pet:SetChecked(false)
+    pet:GetScript("OnClick")(pet)
+    Settings.OpenToCategory(DCP.settingsCategory:GetID())
+    button:GetScript("OnClick")(button)
+    assert(DCP_OptionsFrame == screen)
+    assert(DCP_Saved.iconSize == 100 and DCP_SavedPerCharacter.showPetCooldowns == false)
+end)
+
+test("closing the floating window does not close Settings opened separately", function()
+    EnableSettings()
+    DCP:RegisterSettingsCategory()
+    Settings.OpenToCategory(DCP.settingsCategory:GetID())
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    local close = DCP_OptionsFrameButton1
+    close:GetScript("OnClick")(close)
+    assert(not DCP_OptionsFrame.shown and SettingsPanel.shown)
+    assert(not settingsClosed)
+end)
+
+test("floating Test and Unlock remain usable after opening through Settings", function()
+    EnableSettings()
+    DCP:RegisterSettingsCategory()
+    DCP.settingsOpenButton:GetScript("OnClick")(DCP.settingsOpenButton)
+    local position = DCP_OptionsFrameButton3
+    position:GetScript("OnClick")(position)
+    assert(DCP:IsMouseEnabled() and position:GetText() == "Lock")
+    assert(not GameMenuFrame.shown)
+    position:GetScript("OnClick")(position)
+    assert(not DCP:IsMouseEnabled() and position:GetText() == "Unlock")
+    DCP_OptionsFrameButton2:GetScript("OnClick")(DCP_OptionsFrameButton2)
+    assert(#animating == 1)
+end)
+
+test("floating color picker updates and cancellation restore its swatch", function()
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    ColorPickerFrame = {
+        SetupColorPickerAndShow = function(self, info) self.info = info end,
+        GetColorRGB = function() return 0.2, 0.3, 0.4 end,
+        ClearAllPoints = function() end, SetPoint = function() end,
+    }
+    local color = DCP_OptionsFramePetColorBox
+    color:GetScript("OnClick")(color)
+    ColorPickerFrame.info.swatchFunc()
+    assert(DCP_Saved.petOverlay[1] == 0.2 and color:GetNormalTexture().vertexColor[1] == 0.2)
+    ColorPickerFrame.info.cancelFunc()
+    assert(DCP_Saved.petOverlay[1] == 1 and color:GetNormalTexture().vertexColor[1] == 1)
+end)
+
+test("floating options remain available without the Settings API", function()
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    assert(DCP_OptionsFrame:GetParent() == UIParent and DCP_OptionsFrame.shown)
+    assert(DCP:RegisterSettingsCategory() == nil)
+end)
+
+test("trim icon border is enabled by default, toggles cleanly, and resets on Defaults", function()
+    assert(DCP_Saved.trimIconBorder == true)
+    local l, r, t, b = DCPT:GetTexCoord()
+    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
+    assert(DCPT.masks and DCPT.masks[DCPT_Mask] == true)
+
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    local trim = DCP_OptionsFrameTrimBorderCheckButton
+    assert(trim:GetChecked() == true)
+
+    trim:SetChecked(false)
+    trim:GetScript("OnClick")(trim)
+    assert(DCP_Saved.trimIconBorder == false)
+    l, r, t, b = DCPT:GetTexCoord()
+    assert(l == 0 and r == 1 and t == 0 and b == 1)
+    assert(not (DCPT.masks and DCPT.masks[DCPT_Mask]))
+
+    DCP:ResetSettings()
+    assert(DCP_Saved.trimIconBorder == true and trim:GetChecked() == true)
+    l, r, t, b = DCPT:GetTexCoord()
+    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
+    assert(DCPT.masks and DCPT.masks[DCPT_Mask] == true)
+end)
+
+test("only in combat suppresses out-of-combat pulses while allowing in-combat pulses and Test", function()
+    assert(DCP_Saved.onlyInCombat == false)
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    local combat = DCP_OptionsFrameOnlyInCombatCheckButton
+    assert(combat:GetChecked() == false)
+
+    combat:SetChecked(true)
+    combat:GetScript("OnClick")(combat)
+    assert(DCP_Saved.onlyInCombat == true)
+
+    inCombat = false
+    QueueAnimation("Interface\\Icons\\INV_Misc_QuestionMark", false, "Out of Combat")
+    assert(#animating == 0)
+
+    inCombat = true
+    QueueAnimation("Interface\\Icons\\INV_Misc_QuestionMark", false, "In Combat")
+    assert(#animating == 1)
+
+    inCombat = false
+    DCP:TestPulse()
+    assert(#animating == 2)
+
+    DCP:ResetSettings()
+    assert(DCP_Saved.onlyInCombat == false and combat:GetChecked() == false)
+end)
+
+test("drag stop snaps near screen center and right-click while unlocked centers the icon", function()
+    DCP:SetWidth(80)
+    DCP:SetHeight(80)
+    DCP.left, DCP.bottom = 925, 504
+    DCP:GetScript("OnDragStop")(DCP)
+    assert(DCP_Saved.x == 960 and DCP_Saved.y == 540)
+
+    DCP.left, DCP.bottom = 400, 300
+    DCP:GetScript("OnDragStop")(DCP)
+    assert(DCP_Saved.x == 440 and DCP_Saved.y == 340)
+
+    DCP:GetScript("OnMouseUp")(DCP, "RightButton")
+    assert(DCP_Saved.x == 440 and DCP_Saved.y == 340)
+    DCP:EnableMouse(true)
+    DCP:GetScript("OnMouseUp")(DCP, "RightButton")
+    assert(DCP_Saved.x == 960 and DCP_Saved.y == 540)
+end)
+
+test("dcp help prints command usage without opening options", function()
+    local printed = {}
+    local prevPrint = print
+    print = function(msg) table.insert(printed, msg) end
+    local ok, err = pcall(function()
+        SlashCmdList.DOOMCOOLDOWNPULSE("help")
+    end)
+    print = prevPrint
+    assert(ok, err)
+    assert(#printed >= 4 and printed[1]:find("DCP commands"))
+    assert(DCP_OptionsFrame == nil)
+end)
+
+test("max opacity updates unlocked preview live and play sound fires once per pulse", function()
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    local unlock = DCP_OptionsFrameButton3
+    unlock:GetScript("OnClick")(unlock)
+    assert(DCP:IsMouseEnabled() and DCP.alpha == 0.7)
+
+    DCP_OptionsFrameSlider4:SetValue(0.4)
+    assert(DCP.alpha == 0.4)
+
+    unlock:GetScript("OnClick")(unlock)
+    assert(not DCP:IsMouseEnabled())
+
+    local soundBtn = DCP_OptionsFramePulseSoundButton
+    assert(DCP_Saved.pulseSound == "none" and soundBtn:GetText() == "None")
+    wipe(playedSounds)
+    DCP:TestPulse()
+    tick(100.1)
+    assert(#playedSounds == 0)
+
+    -- Finish first animation
+    OnUpdate(DCP, 2.0)
+    soundBtn:GetScript("OnClick")(soundBtn)
+    assert(DCP_Saved.pulseSound == "chime" and soundBtn:GetText() == "Chime")
+    assert(#playedSounds == 1 and playedSounds[1].id == 3081)
+    soundBtn:GetScript("OnClick")(soundBtn)
+    assert(DCP_Saved.pulseSound == "ping" and soundBtn:GetText() == "Ping")
+    assert(#playedSounds == 2 and playedSounds[2].id == 3175)
+
+    wipe(playedSounds)
+    DCP:TestPulse()
+    tick(102.1)
+    assert(#playedSounds == 1 and playedSounds[1].id == 3175)
+
+    DCP:ResetSettings()
+    assert(DCP_Saved.pulseSound == "none" and soundBtn:GetText() == "None")
+end)
+
+test("visual filter editor and /dcp last work on Retail", function()
+    assert(addon.FilterEditor ~= nil)
+    addon.FilterEditor:Add("spell", 100)
+    assert(DCP_SavedPerCharacter.ignoredSpells == "spell:100")
+
+    -- Filtered spell does not pulse
+    QueueAnimation(100, false, "Spell 100", 100)
+    assert(#animating == 0)
+
+    -- Unfiltered spell pulses and is recorded in /dcp last
+    QueueAnimation(200, false, "Spell 200", 200)
+    assert(#animating == 1)
+    tick(100.1)
+    assert(#recentPulses == 1 and recentPulses[1].id == 200)
+
+    local printed = {}
+    local prevPrint = print
+    print = function(msg) table.insert(printed, msg) end
+    local ok, err = pcall(function()
+        SlashCmdList.DOOMCOOLDOWNPULSE("last")
+    end)
+    print = prevPrint
+    assert(ok, err)
+    assert(#printed == 2 and printed[2]:find("Spell 200"))
+
+    SlashCmdList.DOOMCOOLDOWNPULSE("filters")
+    assert(addon.FilterEditor.frame and addon.FilterEditor.frame:IsShown())
 end)
 
 print(passed .. " compatibility checks passed (mocked Lua 5.1; in-game verification required)")

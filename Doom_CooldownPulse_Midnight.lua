@@ -1,12 +1,33 @@
-local fadeInTime, fadeOutTime, maxAlpha, animScale, iconSize, holdTime, showSpellName, ignoredSpells, invertIgnored, remainingCooldownWhenNotified
+local ADDON_NAME, addon = ...
+ADDON_NAME = ADDON_NAME or "Doom_CooldownPulse_Midnight"
+addon = addon or {}
+local fadeInTime, fadeOutTime, maxAlpha, animScale, iconSize, holdTime, showSpellName, trimIconBorder, onlyInCombat, pulseSoundID, ignoredSpells, invertIgnored, remainingCooldownWhenNotified
 local spellCooldowns, itemCooldowns, animating, spellWatching, itemWatching = { }, { }, { }, { }, { }
 local GetTime = GetTime
 local unpack = unpack or table.unpack
 local OnUpdate
 local MINIMUM_FLASH_COOLDOWN = 2.0
+local ICON_BORDER_INSET = 0.11
+local CENTER_SNAP_DISTANCE = 8
+local PULSE_SOUNDS = {
+    { key = "none",  label = "None",         id = nil },
+    { key = "chime", label = "Chime",        id = (SOUNDKIT and SOUNDKIT.TELL_MESSAGE) or 3081 },
+    { key = "ping",  label = "Ping",         id = (SOUNDKIT and SOUNDKIT.MAP_PING) or 3175 },
+    { key = "bell",  label = "Bell",         id = (SOUNDKIT and SOUNDKIT.ALARM_CLOCK_WARNING_3) or 12867 },
+    { key = "ready", label = "Ready Check",  id = (SOUNDKIT and SOUNDKIT.READY_CHECK) or 8960 },
+    { key = "horn",  label = "Raid Warning", id = (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959 },
+}
+local function GetPulseSoundOption(key)
+    for _, option in ipairs(PULSE_SOUNDS) do
+        if option.key == key then return option end
+    end
+    return PULSE_SOUNDS[1]
+end
 local IsEquippedTrinketReady
 local showPetCooldowns
 local runtimer = 0
+local recentPulses = {}
+local MAX_RECENT_PULSES = 10
 
 local defaultSettings = {
     fadeInTime = 0.3,
@@ -16,7 +37,10 @@ local defaultSettings = {
     iconSize = 75,
     holdTime = 0,
     petOverlay = {1,1,1},
-    showSpellName = nil,
+    showSpellName = false,
+    trimIconBorder = true,
+    onlyInCombat = false,
+    pulseSound = "none",
     x = UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
     y = UIParent:GetHeight()*UIParent:GetEffectiveScale()/2,
     remainingCooldownWhenNotified = 0
@@ -37,13 +61,45 @@ DCP:SetScript("OnEvent", function(self, event, ...)
 end)
 DCP:SetMovable(true)
 DCP:RegisterForDrag("LeftButton")
+local function GetScreenCenter()
+    return UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
+           UIParent:GetHeight()*UIParent:GetEffectiveScale()/2
+end
+
+local function CenterPulseFrame()
+    local centerX, centerY = GetScreenCenter()
+    DCP_Saved.x = centerX
+    DCP_Saved.y = centerY
+    DCP:ClearAllPoints()
+    DCP:SetPoint("CENTER", UIParent, "BOTTOMLEFT", DCP_Saved.x, DCP_Saved.y)
+end
+
 DCP:SetScript("OnDragStart", function(self) self:StartMoving() end)
 DCP:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
-    DCP_Saved.x = self:GetLeft()+self:GetWidth()/2
-    DCP_Saved.y = self:GetBottom()+self:GetHeight()/2
+    local x = self:GetLeft()+self:GetWidth()/2
+    local y = self:GetBottom()+self:GetHeight()/2
+    local centerX, centerY = GetScreenCenter()
+    if math.abs(x - centerX) <= CENTER_SNAP_DISTANCE then x = centerX end
+    if math.abs(y - centerY) <= CENTER_SNAP_DISTANCE then y = centerY end
+    DCP_Saved.x = x
+    DCP_Saved.y = y
     self:ClearAllPoints()
     self:SetPoint("CENTER",UIParent,"BOTTOMLEFT",DCP_Saved.x,DCP_Saved.y)
+end)
+DCP:SetScript("OnMouseUp", function(self, button)
+    if button == "RightButton" and self:IsMouseEnabled() then
+        CenterPulseFrame()
+    end
+end)
+DCP:SetScript("OnEnter", function(self)
+    if self:IsMouseEnabled() then
+        GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
+        GameTooltip:SetText("Drag to move. Right-click to center.")
+    end
+end)
+DCP:SetScript("OnLeave", function()
+    GameTooltip:Hide()
 end)
 DCP.TextFrame = DCP:CreateFontString(nil, "ARTWORK")
 DCP.TextFrame:SetFont(STANDARD_TEXT_FONT, 14, "OUTLINE")
@@ -55,6 +111,14 @@ DCP.TextFrame:SetTextColor(1,1,1)
 
 local DCPT = DCP:CreateTexture(nil,"BACKGROUND")
 DCPT:SetAllPoints(DCP)
+
+local DCPT_Mask
+local maskApplied = false
+if DCP.CreateMaskTexture and DCPT.AddMaskTexture and DCPT.RemoveMaskTexture then
+    DCPT_Mask = DCP:CreateMaskTexture()
+    DCPT_Mask:SetAllPoints(DCPT)
+    DCPT_Mask:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\RoundedMask.tga", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+end
 
 -----------------------
 -- Utility Functions --
@@ -89,6 +153,10 @@ local function memoize(f)
     return memoized
 end
 
+local function IsInCombat()
+    return InCombatLockdown and InCombatLockdown() == true
+end
+
 local function RefreshLocals()
     fadeInTime = DCP_Saved.fadeInTime
     fadeOutTime = DCP_Saved.fadeOutTime
@@ -97,9 +165,29 @@ local function RefreshLocals()
     iconSize = DCP_Saved.iconSize
     holdTime = DCP_Saved.holdTime
     showSpellName = DCP_Saved.showSpellName
-    invertIgnored = DCP_SavedPerCharacter.invertIgnored
+    trimIconBorder = DCP_Saved.trimIconBorder == true
+    onlyInCombat = DCP_Saved.onlyInCombat == true
+    pulseSoundID = GetPulseSoundOption(DCP_Saved.pulseSound).id
     remainingCooldownWhenNotified = DCP_Saved.remainingCooldownWhenNotified
     showPetCooldowns = DCP_SavedPerCharacter.showPetCooldowns
+
+    if DCP:IsMouseEnabled() then
+        DCP:SetAlpha(maxAlpha)
+    end
+
+    if trimIconBorder then
+        DCPT:SetTexCoord(ICON_BORDER_INSET, 1 - ICON_BORDER_INSET, ICON_BORDER_INSET, 1 - ICON_BORDER_INSET)
+        if DCPT_Mask and not maskApplied then
+            DCPT:AddMaskTexture(DCPT_Mask)
+            maskApplied = true
+        end
+    else
+        DCPT:SetTexCoord(0, 1, 0, 1)
+        if DCPT_Mask and maskApplied then
+            DCPT:RemoveMaskTexture(DCPT_Mask)
+            maskApplied = false
+        end
+    end
 
     if not showPetCooldowns then
         -- Apply immediately, including casts already tracked and pulses queued
@@ -127,8 +215,13 @@ local function RefreshLocals()
 
     ignoredSpells = { }
     for _,v in ipairs({strsplit(",",DCP_SavedPerCharacter.ignoredSpells)}) do
-        ignoredSpells[strtrim(v)] = true
+        local entry = strtrim(v)
+        if entry ~= "" then ignoredSpells[entry] = true end
     end
+    -- Keep the saved mode selected, but an empty list never filters pulses.
+    invertIgnored = DCP_SavedPerCharacter.invertIgnored and next(ignoredSpells) ~= nil
+    if addon.FilterEditor then addon.FilterEditor:Refresh() end
+    if DCP.RefreshOptionsFrames then DCP:RefreshOptionsFrames() end
 end
 
 local function MergeTable(destination, source)
@@ -148,6 +241,9 @@ local function InitializeSavedVariables()
         DCP_SavedPerCharacter = {}
     end
 
+    if DCP_Saved.pulseSound == nil and DCP_Saved.playSound == true then
+        DCP_Saved.pulseSound = "chime"
+    end
     MergeTable(DCP_Saved, defaultSettings)
     MergeTable(DCP_SavedPerCharacter, defaultSettingsPerCharacter)
 
@@ -190,11 +286,57 @@ local function IsAnimatingCooldownByName(name)
     return false
 end
 
-local function QueueAnimation(texture, isPet, name)
+-- Record only actual displayed pulses, rather than casts or queued animations.
+-- Session-only, bounded history; protected values are never converted to text.
+local function RecordPulse(details)
+    local spellID, itemID = details[4], details[5]
+    if IsSecretValue(spellID) or type(spellID) ~= "number" then spellID = nil end
+    if IsSecretValue(itemID) or type(itemID) ~= "number" then itemID = nil end
+    if not spellID and not itemID then return end -- Skip the options Test preview.
+    local name = details[3]
+    if IsSecretValue(name) or type(name) ~= "string" then name = "Unknown" end
+    tinsert(recentPulses, {
+        name = name,
+        id = itemID or spellID,
+        kind = itemID and "item" or (details[2] and "pet spell" or "spell"),
+        shownAt = GetTime(),
+        texture = details[1]
+    })
+    if #recentPulses > MAX_RECENT_PULSES then tremove(recentPulses, 1) end
+    if addon.FilterEditor and addon.FilterEditor.view == "recent" then addon.FilterEditor:Refresh() end
+end
+
+local function ShowRecentPulses()
+    if #recentPulses == 0 then
+        print("DCP: No cooldown pulses recorded this session.")
+        return
+    end
+    print("DCP: Recent flashes, newest first (history clears on /reload):")
+    for i = #recentPulses, 1, -1 do
+        local entry = recentPulses[i]
+        print(format("DCP: %s | %s ID %d | %.0fs ago", entry.name, entry.kind, entry.id, GetTime() - entry.shownAt))
+    end
+end
+
+local function IsPulseFiltered(name, spellID, itemID)
+    if not spellID and not itemID then return false end
+    local match = not IsSecretValue(name) and name and ignoredSpells[name]
+    if not IsSecretValue(spellID) and type(spellID) == "number" then
+        match = match or ignoredSpells[tostring(spellID)] or ignoredSpells["spell:"..spellID]
+    end
+    if not IsSecretValue(itemID) and type(itemID) == "number" then
+        match = match or ignoredSpells[tostring(itemID)] or ignoredSpells["item:"..itemID]
+    end
+    return (match and true or false) ~= invertIgnored
+end
+
+local function QueueAnimation(texture, isPet, name, spellID, itemID, ignoreCombat)
+    if onlyInCombat and not ignoreCombat and not IsInCombat() then return end
     if IsInternalSpell(nil, name) then return end
+    if IsPulseFiltered(name, spellID, itemID) then return end
     if isPet and not showPetCooldowns then return end
     if texture and not IsAnimatingCooldownByName(name) then
-        tinsert(animating, {texture, isPet, name})
+        tinsert(animating, {texture, isPet, name, spellID, itemID})
     end
 
     if (not DCP:IsMouseEnabled()) then
@@ -505,7 +647,7 @@ OnUpdate = function(_,update)
                 local cooldown = getCooldownDetails()
                 local ignoredByName = (ignoredSpells[cooldown.name] ~= nil)
                 local ignoredByTrackingID = (ignoredSpells[tostring(watchedID)] ~= nil)
-                local ignoredBySpellID = (cooldown.spellID ~= nil and ignoredSpells[tostring(cooldown.spellID)] ~= nil)
+                local ignoredBySpellID = (cooldown.spellID ~= nil and (ignoredSpells[tostring(cooldown.spellID)] ~= nil or ignoredSpells["spell:"..cooldown.spellID] ~= nil))
                 if IsInternalSpell(cooldown.spellID, cooldown.name) or ((ignoredByName or ignoredByTrackingID or ignoredBySpellID) ~= invertIgnored) then
                     spellWatching[watchedID] = nil
                 else
@@ -587,7 +729,7 @@ OnUpdate = function(_,update)
                 local cooldown = getCooldownDetails()
                 local ignoredByName = (ignoredSpells[cooldown.name] ~= nil)
                 local ignoredByTrackingID = (ignoredSpells[tostring(watchedID)] ~= nil)
-                local ignoredByItemID = (cooldown.itemID ~= nil and ignoredSpells[tostring(cooldown.itemID)] ~= nil)
+                local ignoredByItemID = (cooldown.itemID ~= nil and (ignoredSpells[tostring(cooldown.itemID)] ~= nil or ignoredSpells["item:"..cooldown.itemID] ~= nil))
                 if ((ignoredByName or ignoredByTrackingID or ignoredByItemID) ~= invertIgnored) then
                     itemWatching[watchedID] = nil
                 else
@@ -626,13 +768,13 @@ OnUpdate = function(_,update)
                 -- remains. Do not delay its pulse until that shared timer ends.
                 local elapsedSinceStart = GetTime() - entry.startedAt
                 if entry.hasLongNumericCooldown or elapsedSinceStart > MINIMUM_FLASH_COOLDOWN then
-                    QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name)
+                    QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name, cooldown.spellID)
                 end
                 spellCooldowns[i] = nil
             elseif (start and duration) then
                 local remaining = duration-(GetTime()-start)
                 if (remaining <= remainingCooldownWhenNotified) then
-                    QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name)
+                    QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name, cooldown.spellID)
                     spellCooldowns[i] = nil
                 end
             elseif (entry and entry.wasActive ~= nil and cooldown.isActive ~= nil) then
@@ -644,7 +786,7 @@ OnUpdate = function(_,update)
                     end
 
                     if (elapsedSinceStart == nil or elapsedSinceStart > MINIMUM_FLASH_COOLDOWN) then
-                        QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name)
+                        QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name, cooldown.spellID)
                         spellCooldowns[i] = nil
                     else
                         spellCooldowns[i] = nil
@@ -696,7 +838,7 @@ OnUpdate = function(_,update)
                     end
 
                     if shouldFlash then
-                        QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name)
+                        QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name, nil, cooldown.itemID or i)
                         itemCooldowns[i] = nil
                     else
                         itemCooldowns[i] = nil
@@ -721,7 +863,7 @@ OnUpdate = function(_,update)
                         end
 
                         if shouldFlash then
-                            QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name)
+                            QueueAnimation(cooldown.texture, cooldown.isPet, cooldown.name, nil, cooldown.itemID or i)
                             itemCooldowns[i] = nil
                         else
                             itemCooldowns[i] = nil
@@ -769,6 +911,10 @@ OnUpdate = function(_,update)
                 local texture = animating[1][1]
                 if texture then
                     DCPT:SetTexture(texture)
+                    if pulseSoundID and PlaySound then
+                        PlaySound(pulseSoundID, "Master")
+                    end
+                    RecordPulse(animating[1])
                 else
                     DCPT:SetTexture(nil)
                 end
@@ -799,9 +945,11 @@ end
 -- Event Handlers --
 --------------------
 function DCP:ADDON_LOADED(addon)
+    if addon ~= ADDON_NAME then return end
     InitializeSavedVariables()
     RefreshLocals()
     self:SetPoint("CENTER",UIParent,"BOTTOMLEFT",DCP_Saved.x,DCP_Saved.y)
+    self:RegisterSettingsCategory()
     self:UnregisterEvent("ADDON_LOADED")
 end
 DCP:RegisterEvent("ADDON_LOADED")
@@ -945,8 +1093,9 @@ end
 -- FIX: Guard UseContainerItem in case it was renamed/moved in Midnight.
 if C_Container and C_Container.UseContainerItem then
     hooksecurefunc(C_Container, "UseContainerItem", function(bag, slot)
+        if IsSecretValue(bag) or IsSecretValue(slot) then return end
         local itemID = C_Container.GetContainerItemID(bag, slot)
-        if itemID then
+        if itemID and not IsSecretValue(itemID) then
             WatchItemAndSharedTrinket(itemID)
         end
     end)
@@ -956,65 +1105,173 @@ end
 -- Options Frame --
 -------------------
 
-SlashCmdList["DOOMCOOLDOWNPULSE"] = function() if (not DCP_OptionsFrame) then DCP:CreateOptionsFrame() end DCP_OptionsFrame:Show() end
+local OPTION_SLIDERS = {
+    { text = "Icon Size", value = "iconSize", min = 30, max = 125, step = 5 },
+    { text = "Fade In Time", value = "fadeInTime", min = 0, max = 1.5, step = 0.1 },
+    { text = "Fade Out Time", value = "fadeOutTime", min = 0, max = 1.5, step = 0.1 },
+    { text = "Max Opacity", value = "maxAlpha", min = 0, max = 1, step = 0.1 },
+    { text = "Max Opacity Hold Time", value = "holdTime", min = 0, max = 1.5, step = 0.1 },
+    { text = "Animation Scaling", value = "animScale", min = 0, max = 2, step = 0.1 },
+    { text = "Show Before Available Time", value = "remainingCooldownWhenNotified", min = 0, max = 3, step = 0.1 },
+}
+
+function DCP:RefreshOptionsFrames()
+    if self.syncingOptions or not DCP_OptionsFrame then return end
+    self.syncingOptions = true
+    for i, definition in ipairs(OPTION_SLIDERS) do
+        local slider = _G["DCP_OptionsFrameSlider"..i]
+        slider:SetValue(DCP_Saved[definition.value])
+        slider.valueText:SetText(format("%.1f", DCP_Saved[definition.value]))
+    end
+    DCP_OptionsFramePetPulsesCheckButton:SetChecked(DCP_SavedPerCharacter.showPetCooldowns)
+    DCP_OptionsFrameSpellNameCheckButton:SetChecked(DCP_Saved.showSpellName == true)
+    DCP_OptionsFrameTrimBorderCheckButton:SetChecked(DCP_Saved.trimIconBorder == true)
+    DCP_OptionsFrameOnlyInCombatCheckButton:SetChecked(DCP_Saved.onlyInCombat == true)
+    DCP_OptionsFramePulseSoundButton:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
+    DCP_OptionsFrameIgnoreTypeButtonBlacklist:SetChecked(not DCP_SavedPerCharacter.invertIgnored)
+    DCP_OptionsFrameIgnoreTypeButtonWhitelist:SetChecked(DCP_SavedPerCharacter.invertIgnored)
+    DCP_OptionsFramePetColorBox:GetNormalTexture():SetVertexColor(unpack(DCP_Saved.petOverlay))
+    DCP_OptionsFrameButton3:SetText(DCP:IsMouseEnabled() and "Lock" or "Unlock")
+    self.syncingOptions = false
+end
+
+function DCP:TestPulse()
+    self:EnableMouse(false)
+    RefreshLocals()
+    QueueAnimation("Interface\\Icons\\Spell_Nature_Earthbind", false, "Spell Name", nil, nil, true)
+end
+
+function DCP:TogglePosition()
+    if not self:IsMouseEnabled() then
+        RefreshLocals()
+        self:SetSize(iconSize, iconSize)
+        self:SetScript("OnUpdate", nil)
+        self:SetAlpha(maxAlpha)
+        DCPT:SetTexture("Interface\\Icons\\Spell_Nature_Earthbind")
+        self:EnableMouse(true)
+    else
+        self:SetAlpha(0)
+        self:EnableMouse(false)
+        self:SetScript("OnUpdate", OnUpdate)
+    end
+    self:RefreshOptionsFrames()
+end
+
+-- Small editor bridge: saved format and the cooldown engine remain in this file.
+local function ApplyFilters()
+    RefreshLocals()
+    local removedCurrent = animating[1] and IsPulseFiltered(animating[1][3], animating[1][4], animating[1][5])
+    for i = #animating, 1, -1 do
+        if IsPulseFiltered(animating[i][3], animating[i][4], animating[i][5]) then tremove(animating, i) end
+    end
+    if removedCurrent then
+        runtimer = 0
+        if not DCP:IsMouseEnabled() then
+            DCP.TextFrame:SetText(nil) DCPT:SetTexture(nil) DCPT:SetVertexColor(1,1,1) DCP:SetAlpha(0)
+        end
+    end
+end
+
+addon.Filters = {
+    GetText = function() return DCP_SavedPerCharacter.ignoredSpells end,
+    SetText = function(text) DCP_SavedPerCharacter.ignoredSpells = text ApplyFilters() end,
+    GetMode = function() return DCP_SavedPerCharacter.invertIgnored end,
+    SetMode = function(value) DCP_SavedPerCharacter.invertIgnored = value == true ApplyFilters() end,
+    GetRecent = function() return recentPulses end,
+    IsSecret = IsSecretValue,
+}
+
+function DCP:ResetSettings()
+    for key, value in pairs(defaultSettings) do
+        DCP_Saved[key] = type(value) == "table" and {unpack(value)} or value
+    end
+    DCP_Saved.showSpellName = defaultSettings.showSpellName
+    for key, value in pairs(defaultSettingsPerCharacter) do
+        DCP_SavedPerCharacter[key] = value
+    end
+    RefreshLocals()
+    self:ClearAllPoints()
+    self:SetPoint("CENTER", UIParent, "BOTTOMLEFT", DCP_Saved.x, DCP_Saved.y)
+end
+
+function DCP:OpenPetColorPicker(anchor)
+    local r, g, b = unpack(DCP_Saved.petOverlay)
+    ColorPickerFrame:SetupColorPickerAndShow({
+        swatchFunc = function()
+            DCP_Saved.petOverlay = {ColorPickerFrame:GetColorRGB()}
+            RefreshLocals()
+        end,
+        cancelFunc = function()
+            DCP_Saved.petOverlay = {r, g, b}
+            RefreshLocals()
+        end,
+        hasOpacity = false, r = r, g = g, b = b,
+    })
+    ColorPickerFrame:ClearAllPoints()
+    ColorPickerFrame:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 10, 0)
+end
+
+function DCP:RegisterSettingsCategory()
+    if self.settingsCategory then return self.settingsCategory end
+    if not (Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory) then return nil end
+
+    local panel = CreateFrame("Frame", "DCP_SettingsPanel", UIParent)
+    panel:Hide()
+    local button = CreateFrame("Button", "DCP_SettingsOpenWindow", panel, "UIPanelButtonTemplate")
+    button:SetSize(320, 64)
+    button:SetPoint("CENTER", panel, "CENTER")
+    button:SetNormalFontObject("GameFontNormalLarge")
+    button:SetHighlightFontObject("GameFontHighlightLarge")
+    button:SetText("Open /dcp Options")
+    button:SetScript("OnClick", function()
+        PlaySound(852)
+        -- Go straight to gameplay, without returning to the Game Menu.
+        if SettingsPanel then SettingsPanel:Close(true) end
+        SlashCmdList.DOOMCOOLDOWNPULSE()
+    end)
+
+    self.settingsOpenButton = button
+    self.settingsPanel = panel
+    self.settingsCategory = Settings.RegisterCanvasLayoutCategory(panel, "Doom CooldownPulse")
+    Settings.RegisterAddOnCategory(self.settingsCategory)
+    return self.settingsCategory
+end
+
+SlashCmdList["DOOMCOOLDOWNPULSE"] = function(message)
+    local command = strtrim(message or ""):lower()
+    if command == "last" then
+        ShowRecentPulses()
+        return
+    elseif command == "last clear" then
+        wipe(recentPulses)
+        print("DCP: Recent pulse history cleared.")
+        return
+    elseif command == "filters" then
+        if addon.FilterEditor then addon.FilterEditor:Open() end
+        return
+    elseif command == "help" or command == "?" then
+        print("DCP commands:")
+        print("  /dcp - Open options")
+        print("  /dcp filters - Open the spell/item filter editor")
+        print("  /dcp last - Show recent cooldown flashes (add 'clear' to reset)")
+        return
+    end
+    if not DCP_OptionsFrame then DCP:CreateOptionsFrame() end
+    DCP:RefreshOptionsFrames()
+    DCP_OptionsFrame:Show()
+end
 SLASH_DOOMCOOLDOWNPULSE1 = "/dcp"
 SLASH_DOOMCOOLDOWNPULSE2 = "/cooldownpulse"
 SLASH_DOOMCOOLDOWNPULSE3 = "/doomcooldownpulse"
 
 function DCP:CreateOptionsFrame()
-    local sliders = {
-        { text = "Icon Size", value = "iconSize", min = 30, max = 125, step = 5 },
-        { text = "Fade In Time", value = "fadeInTime", min = 0, max = 1.5, step = 0.1 },
-        { text = "Fade Out Time", value = "fadeOutTime", min = 0, max = 1.5, step = 0.1 },
-        { text = "Max Opacity", value = "maxAlpha", min = 0, max = 1, step = 0.1 },
-        { text = "Max Opacity Hold Time", value = "holdTime", min = 0, max = 1.5, step = 0.1 },
-        { text = "Animation Scaling", value = "animScale", min = 0, max = 2, step = 0.1 },
-        { text = "Show Before Available Time", value = "remainingCooldownWhenNotified", min = 0, max = 3, step = 0.1 },
-    }
+    local sliders = OPTION_SLIDERS
 
     local buttons = {
         { text = "Close", func = function(self) self:GetParent():Hide() end },
-        { text = "Test", func = function(self)
-            DCP_OptionsFrameButton3:SetText("Unlock")
-            DCP:EnableMouse(false)
-            RefreshLocals()
-            tinsert(animating,{"Interface\\Icons\\Spell_Nature_Earthbind",nil,"Spell Name"})
-            DCP:SetScript("OnUpdate", OnUpdate)
-            end },
-        { text = "Unlock", func = function(self)
-            if (self:GetText() == "Unlock") then
-                RefreshLocals()
-                DCP:SetWidth(iconSize)
-                DCP:SetHeight(iconSize)
-                self:SetText("Lock")
-                DCP:SetScript("OnUpdate", nil)
-                DCP:SetAlpha(1)
-                DCPT:SetTexture("Interface\\Icons\\Spell_Nature_Earthbind")
-                DCP:EnableMouse(true)
-            else
-                DCP:SetAlpha(0)
-                self:SetText("Unlock")
-                DCP:EnableMouse(false)
-            end end },
-        { text = "Defaults", func = function(self)
-            for i,v in pairs(defaultSettings) do
-                DCP_Saved[i] = v
-            end
-            for i,v in pairs(defaultSettingsPerCharacter) do
-                DCP_SavedPerCharacter[i] = v
-            end
-            for i,v in pairs(sliders) do
-                getglobal("DCP_OptionsFrameSlider"..i):SetValue(DCP_Saved[v.value])
-            end
-            DCP_OptionsFramePetColorBox:GetNormalTexture():SetVertexColor(unpack(DCP_Saved.petOverlay))
-            DCP_OptionsFrameIgnoreTypeButtonWhitelist:SetChecked(false)
-            DCP_OptionsFrameIgnoreTypeButtonBlacklist:SetChecked(true)
-            DCP_OptionsFrameIgnoreBox:SetText("")
-            DCP_OptionsFramePetPulsesCheckButton:SetChecked(DCP_SavedPerCharacter.showPetCooldowns)
-            RefreshLocals()
-            DCP:ClearAllPoints()
-            DCP:SetPoint("CENTER",UIParent,"BOTTOMLEFT",DCP_Saved.x,DCP_Saved.y)
-            end },
+        { text = "Test", func = function() DCP:TestPulse() end },
+        { text = "Unlock", func = function() DCP:TogglePosition() end },
+        { text = "Defaults", func = function() DCP:ResetSettings() end },
     }
 
     local optionsframe = CreateFrame("frame","DCP_OptionsFrame",UIParent,BackdropTemplateMixin and "BackdropTemplate")
@@ -1025,15 +1282,16 @@ function DCP:CreateOptionsFrame()
       insets={left=11, right=12, top=12, bottom=11}
     })
     optionsframe:SetWidth(230)
-    optionsframe:SetHeight(645)
+    optionsframe:SetHeight(750)
     optionsframe:SetPoint("CENTER",UIParent)
     optionsframe:EnableMouse(true)
     optionsframe:SetMovable(true)
     optionsframe:RegisterForDrag("LeftButton")
     optionsframe:SetScript("OnDragStart", function(self) self:StartMoving() end)
     optionsframe:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-    optionsframe:SetFrameStrata("FULLSCREEN_DIALOG")
+    optionsframe:SetFrameStrata("DIALOG")
     optionsframe:SetScript("OnHide", function() RefreshLocals() end)
+    optionsframe:SetScript("OnShow", function() DCP:RefreshOptionsFrames() end)
     tinsert(UISpecialFrames, "DCP_OptionsFrame")
 
     local header = optionsframe:CreateTexture(nil,"ARTWORK")
@@ -1055,6 +1313,7 @@ function DCP:CreateOptionsFrame()
         end
         local valuetext = slider:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
         valuetext:SetPoint("TOP",slider,"BOTTOM",0,-1)
+        slider.valueText = valuetext
         valuetext:SetText(format("%.1f",DCP_Saved[v.value]))
         getglobal("DCP_OptionsFrameSlider"..i.."Text"):SetText(v.text)
         getglobal("DCP_OptionsFrameSlider"..i.."Low"):SetText(v.min)
@@ -1064,6 +1323,7 @@ function DCP:CreateOptionsFrame()
         slider:SetObeyStepOnDrag(true)
         slider:SetValue(DCP_Saved[v.value])
         slider:SetScript("OnValueChanged",function()
+            if DCP.syncingOptions then return end
             local value = slider:GetValue()
             DCP_Saved[v.value] = value
             RefreshLocals()
@@ -1098,18 +1358,7 @@ function DCP:CreateOptionsFrame()
     petcolorselect:GetNormalTexture():SetVertexColor(unpack(DCP_Saved.petOverlay))
     petcolorselect:SetScript("OnEnter",function(self) GameTooltip:SetOwner(self, "ANCHOR_CURSOR") GameTooltip:SetText("Note: Use white if you don't want any overlay for pet cooldowns") end)
     petcolorselect:SetScript("OnLeave",function(self) GameTooltip:Hide() end)
-    petcolorselect:SetScript('OnClick', function(self)
-        local r, g, b = unpack(DCP_Saved.petOverlay)
-        ColorPickerFrame:SetupColorPickerAndShow({
-            swatchFunc = function(self) DCP_Saved.petOverlay={ColorPickerFrame:GetColorRGB()} petcolorselect:GetNormalTexture():SetVertexColor(ColorPickerFrame:GetColorRGB()) end,
-            cancelFunc = function(self) DCP_Saved.petOverlay={r,g,b} petcolorselect:GetNormalTexture():SetVertexColor(unpack(DCP_Saved.petOverlay)) end,
-            hasOpacity = false,
-            r = r,
-            g = g,
-            b = b
-        })
-        ColorPickerFrame:SetPoint("TOPLEFT",optionsframe,"TOPRIGHT")
-    end)
+    petcolorselect:SetScript("OnClick", function(self) DCP:OpenPetColorPicker(self) end)
 
     local petcolorselectbg = petcolorselect:CreateTexture(nil, 'BACKGROUND')
     petcolorselectbg:SetWidth(17)
@@ -1131,8 +1380,74 @@ function DCP:CreateOptionsFrame()
         RefreshLocals()
     end)
 
+    local trimbordertext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
+    trimbordertext:SetPoint("TOPLEFT",spellnametext,"BOTTOMLEFT",0,-18)
+    trimbordertext:SetText("Trim icon border:")
+
+    local trimbordercbt = CreateFrame("CheckButton","DCP_OptionsFrameTrimBorderCheckButton",optionsframe,"UICheckButtonTemplate")
+    trimbordercbt:SetPoint("LEFT",trimbordertext,"RIGHT",6,0)
+    trimbordercbt:SetChecked(DCP_Saved.trimIconBorder == true)
+    trimbordercbt:SetScript("OnClick", function(self)
+        local newState = self:GetChecked() == true
+        self:SetChecked(newState)
+        DCP_Saved.trimIconBorder = newState
+        RefreshLocals()
+    end)
+
+    local onlycombattext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
+    onlycombattext:SetPoint("TOPLEFT",trimbordertext,"BOTTOMLEFT",0,-18)
+    onlycombattext:SetText("Only in combat:")
+
+    local onlycombatcbt = CreateFrame("CheckButton","DCP_OptionsFrameOnlyInCombatCheckButton",optionsframe,"UICheckButtonTemplate")
+    onlycombatcbt:SetPoint("LEFT",onlycombattext,"RIGHT",6,0)
+    onlycombatcbt:SetChecked(DCP_Saved.onlyInCombat == true)
+    onlycombatcbt:SetScript("OnClick", function(self)
+        local newState = self:GetChecked() == true
+        self:SetChecked(newState)
+        DCP_Saved.onlyInCombat = newState
+        RefreshLocals()
+    end)
+
+    local pulsesoundtext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
+    pulsesoundtext:SetPoint("TOPLEFT",onlycombattext,"BOTTOMLEFT",0,-18)
+    pulsesoundtext:SetText("Pulse sound:")
+
+    local pulsesoundbtn = CreateFrame("Button","DCP_OptionsFramePulseSoundButton",optionsframe,"UIPanelButtonTemplate")
+    pulsesoundbtn:SetPoint("LEFT",pulsesoundtext,"RIGHT",8,0)
+    pulsesoundbtn:SetSize(108,22)
+    pulsesoundbtn:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
+    local function SelectPulseSound(option)
+        DCP_Saved.pulseSound = option.key
+        pulsesoundbtn:SetText(option.label)
+        RefreshLocals()
+        if option.id and PlaySound then
+            PlaySound(option.id, "Master")
+        end
+    end
+    pulsesoundbtn:SetScript("OnClick", function(self)
+        if MenuUtil and MenuUtil.CreateContextMenu then
+            MenuUtil.CreateContextMenu(self, function(_, rootDescription)
+                for _, option in ipairs(PULSE_SOUNDS) do
+                    rootDescription:CreateRadio(option.label,
+                        function() return DCP_Saved.pulseSound == option.key end,
+                        function() SelectPulseSound(option) end
+                    )
+                end
+            end)
+        else
+            local nextIndex = 1
+            for i, option in ipairs(PULSE_SOUNDS) do
+                if option.key == DCP_Saved.pulseSound then
+                    nextIndex = (i % #PULSE_SOUNDS) + 1
+                    break
+                end
+            end
+            SelectPulseSound(PULSE_SOUNDS[nextIndex])
+        end
+    end)
+
     local ignoretext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
-    ignoretext:SetPoint("TOPLEFT",spellnametext,"BOTTOMLEFT",0,-18)
+    ignoretext:SetPoint("TOPLEFT",pulsesoundtext,"BOTTOMLEFT",0,-18)
     ignoretext:SetText("Filter spells:")
 
     local ignoretypebuttonblacklist = CreateFrame("Checkbutton","DCP_OptionsFrameIgnoreTypeButtonBlacklist",optionsframe,"UIRadioButtonTemplate")
@@ -1140,8 +1455,7 @@ function DCP:CreateOptionsFrame()
     ignoretypebuttonblacklist:SetChecked(not DCP_SavedPerCharacter.invertIgnored)
     ignoretypebuttonblacklist:SetScript("OnClick", function()
         DCP_OptionsFrameIgnoreTypeButtonWhitelist:SetChecked(false)
-        DCP_SavedPerCharacter.invertIgnored = false
-        RefreshLocals()
+        addon.Filters.SetMode(false)
     end)
 
     local ignoretypetextblacklist = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
@@ -1153,27 +1467,18 @@ function DCP:CreateOptionsFrame()
     ignoretypebuttonwhitelist:SetChecked(DCP_SavedPerCharacter.invertIgnored)
     ignoretypebuttonwhitelist:SetScript("OnClick", function()
         DCP_OptionsFrameIgnoreTypeButtonBlacklist:SetChecked(false)
-        DCP_SavedPerCharacter.invertIgnored = true
-        RefreshLocals()
+        addon.Filters.SetMode(true)
     end)
 
     local ignoretypetextwhitelist = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
     ignoretypetextwhitelist:SetPoint("LEFT",ignoretypebuttonwhitelist,"RIGHT",4,0)
     ignoretypetextwhitelist:SetText("Whitelist")
 
-    local ignorebox = CreateFrame("EditBox","DCP_OptionsFrameIgnoreBox",optionsframe,"InputBoxTemplate")
-    ignorebox:SetAutoFocus(false)
-    ignorebox:SetPoint("TOPLEFT",ignoretypebuttonblacklist,"BOTTOMLEFT",4,2)
-    ignorebox:SetWidth(170)
-    ignorebox:SetHeight(32)
-    ignorebox:SetText(DCP_SavedPerCharacter.ignoredSpells)
-    ignorebox:SetScript("OnEnter",function(self) GameTooltip:SetOwner(self, "ANCHOR_CURSOR") GameTooltip:SetText("Note: Separate multiple spells with commas") end)
-    ignorebox:SetScript("OnLeave",function(self) GameTooltip:Hide() end)
-    ignorebox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    ignorebox:SetScript("OnEditFocusLost",function(self)
-        DCP_SavedPerCharacter.ignoredSpells = ignorebox:GetText()
-        RefreshLocals()
-    end)
+    local editFilters = CreateFrame("Button", "DCP_OptionsFrameEditFilters", optionsframe, "UIPanelButtonTemplate")
+    editFilters:SetPoint("TOPLEFT",ignoretypebuttonblacklist,"BOTTOMLEFT",4,-8)
+    editFilters:SetSize(170,28)
+    editFilters:SetText("Edit filters...")
+    editFilters:SetScript("OnClick",function() if addon.FilterEditor then addon.FilterEditor:Open() end end)
 
     for i,v in pairs(buttons) do
         local button = CreateFrame("Button", "DCP_OptionsFrameButton"..i, optionsframe, "UIPanelButtonTemplate")
@@ -1183,4 +1488,29 @@ function DCP:CreateOptionsFrame()
         button:SetText(v.text)
         button:SetScript("OnClick", function(self) PlaySound(852) v.func(self) end)
     end
+    self:RefreshOptionsFrames()
 end
+
+-- Small editor bridge: saved format and the cooldown engine remain in this file.
+local function ApplyFilters()
+    RefreshLocals()
+    local removedCurrent = animating[1] and IsPulseFiltered(animating[1][3], animating[1][4], animating[1][5])
+    for i = #animating, 1, -1 do
+        if IsPulseFiltered(animating[i][3], animating[i][4], animating[i][5]) then tremove(animating, i) end
+    end
+    if removedCurrent then
+        runtimer = 0
+        if not DCP:IsMouseEnabled() then
+            DCP.TextFrame:SetText(nil) DCPT:SetTexture(nil) DCPT:SetVertexColor(1,1,1) DCP:SetAlpha(0)
+        end
+    end
+end
+
+addon.Filters = {
+    GetText = function() return DCP_SavedPerCharacter.ignoredSpells end,
+    SetText = function(text) DCP_SavedPerCharacter.ignoredSpells = text ApplyFilters() end,
+    GetMode = function() return DCP_SavedPerCharacter.invertIgnored end,
+    SetMode = function(value) DCP_SavedPerCharacter.invertIgnored = value == true ApplyFilters() end,
+    GetRecent = function() return recentPulses end,
+    IsSecret = IsSecretValue,
+}
