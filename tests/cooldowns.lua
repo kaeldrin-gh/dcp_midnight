@@ -1,3 +1,4 @@
+assert(not DCP:IsMouseEnabled(), "DCP must start locked after attaching mouse scripts")
 local passed = 0
 local function reset()
     now = 100
@@ -35,6 +36,7 @@ test("addon loads and saved variables initialize", function()
     DCP:ADDON_LOADED("Doom_CooldownPulse_Midnight")
     assert(DCP_Saved.iconSize == 75)
     assert(SlashCmdList.DOOMCOOLDOWNPULSE)
+    assert(not DCP:IsMouseEnabled())
 end)
 
 test("secret values are rejected before arithmetic", function()
@@ -488,28 +490,28 @@ test("floating options remain available without the Settings API", function()
     assert(DCP:RegisterSettingsCategory() == nil)
 end)
 
-test("trim icon border is enabled by default, toggles cleanly, and resets on Defaults", function()
-    assert(DCP_Saved.trimIconBorder == true)
-    local l, r, t, b = DCPT:GetTexCoord()
-    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
-    assert(DCPT.masks and DCPT.masks[DCPT_Mask] == true)
-
-    SlashCmdList.DOOMCOOLDOWNPULSE()
-    local trim = DCP_OptionsFrameTrimBorderCheckButton
-    assert(trim:GetChecked() == true)
-
-    trim:SetChecked(false)
-    trim:GetScript("OnClick")(trim)
+test("trim icon border is disabled by default, toggles cleanly, and resets on Defaults", function()
     assert(DCP_Saved.trimIconBorder == false)
-    l, r, t, b = DCPT:GetTexCoord()
+    local l, r, t, b = DCPT:GetTexCoord()
     assert(l == 0 and r == 1 and t == 0 and b == 1)
     assert(not (DCPT.masks and DCPT.masks[DCPT_Mask]))
 
-    DCP:ResetSettings()
-    assert(DCP_Saved.trimIconBorder == true and trim:GetChecked() == true)
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    local trim = DCP_OptionsFrameTrimBorderCheckButton
+    assert(trim:GetChecked() == false)
+
+    trim:SetChecked(true)
+    trim:GetScript("OnClick")(trim)
+    assert(DCP_Saved.trimIconBorder == true)
     l, r, t, b = DCPT:GetTexCoord()
     assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
     assert(DCPT.masks and DCPT.masks[DCPT_Mask] == true)
+
+    DCP:ResetSettings()
+    assert(DCP_Saved.trimIconBorder == false and trim:GetChecked() == false)
+    l, r, t, b = DCPT:GetTexCoord()
+    assert(l == 0 and r == 1 and t == 0 and b == 1)
+    assert(not (DCPT.masks and DCPT.masks[DCPT_Mask]))
 end)
 
 test("only in combat suppresses out-of-combat pulses while allowing in-combat pulses and Test", function()
@@ -633,6 +635,24 @@ test("visual filter editor and /dcp last work on Retail", function()
 
     SlashCmdList.DOOMCOOLDOWNPULSE("filters")
     assert(addon.FilterEditor.frame and addon.FilterEditor.frame:IsShown())
+end)
+
+test("Lock clears the placeholder texture so the next real pulse shows its own icon and sound", function()
+    DCP_Saved.pulseSound = "chime"
+    RefreshLocals()
+    SlashCmdList.DOOMCOOLDOWNPULSE()
+    local unlock = DCP_OptionsFrameButton3
+    unlock:GetScript("OnClick")(unlock)
+    assert(DCP:IsMouseEnabled() and DCPT:GetTexture() == "Interface\\Icons\\Spell_Nature_Earthbind")
+
+    unlock:GetScript("OnClick")(unlock)
+    assert(not DCP:IsMouseEnabled() and DCPT:GetTexture() == nil)
+
+    wipe(playedSounds)
+    QueueAnimation(250, false, "Spell 250", 250)
+    tick(100.1)
+    assert(DCPT:GetTexture() == 250)
+    assert(#playedSounds == 1 and playedSounds[1].id == 3081)
 end)
 
 print(passed .. " compatibility checks passed (mocked Lua 5.1; in-game verification required)")

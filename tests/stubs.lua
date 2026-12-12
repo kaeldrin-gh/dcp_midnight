@@ -40,7 +40,12 @@ setmetatable(Methods, {__index = function(_, method)
         return function() end
     end
 end})
-function Methods:SetScript(name, callback) self.scripts[name] = callback end
+function Methods:SetScript(name, callback)
+    self.scripts[name] = callback
+    if callback and (name == "OnMouseUp" or name == "OnMouseDown" or name == "OnEnter" or name == "OnLeave") then
+        self.mouseEnabled = true
+    end
+end
 function Methods:CreateTexture() return CreateFrame("Texture", nil, self) end
 function Methods:CreateMaskTexture() return CreateFrame("MaskTexture", nil, self) end
 function Methods:AddMaskTexture(mask)
