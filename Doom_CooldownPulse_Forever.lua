@@ -52,7 +52,7 @@ local defaultSettings = {
     holdTime = 0,
     petOverlay = {1,1,1},
     showSpellName = false,
-    trimIconBorder = true,
+    trimIconBorder = false,
     onlyInCombat = false,
     pulseSound = "none",
     x = UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
@@ -76,8 +76,9 @@ end)
 DCP:SetMovable(true)
 DCP:RegisterForDrag("LeftButton")
 local function GetScreenCenter()
-    return UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
-           UIParent:GetHeight()*UIParent:GetEffectiveScale()/2
+    local scale = UIParent:GetEffectiveScale() / DCP:GetEffectiveScale()
+    return UIParent:GetWidth() * scale / 2,
+           UIParent:GetHeight() * scale / 2
 end
 
 local function CenterPulseFrame()
@@ -91,8 +92,10 @@ end
 DCP:SetScript("OnDragStart", function(self) self:StartMoving() end)
 DCP:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
-    local x = self:GetLeft()+self:GetWidth()/2
-    local y = self:GetBottom()+self:GetHeight()/2
+    local left, bottom = self:GetLeft(), self:GetBottom()
+    if not left or not bottom then return end
+    local x = left + self:GetWidth()/2
+    local y = bottom + self:GetHeight()/2
     local centerX, centerY = GetScreenCenter()
     if math.abs(x - centerX) <= CENTER_SNAP_DISTANCE then x = centerX end
     if math.abs(y - centerY) <= CENTER_SNAP_DISTANCE then y = centerY end
@@ -115,6 +118,9 @@ end)
 DCP:SetScript("OnLeave", function()
     GameTooltip:Hide()
 end)
+-- Attaching mouse/enter/leave scripts implicitly enables mouse input in WoW;
+-- IsMouseEnabled() is used as the unlocked flag, so start locked.
+DCP:EnableMouse(false)
 DCP.TextFrame = DCP:CreateFontString(nil, "ARTWORK")
 DCP.TextFrame:SetFont(STANDARD_TEXT_FONT, 14, "OUTLINE")
 DCP.TextFrame:SetShadowOffset(2,-2)
@@ -186,6 +192,8 @@ local function RefreshLocals()
     showPetCooldowns = DCP_SavedPerCharacter.showPetCooldowns
 
     if DCP:IsMouseEnabled() then
+        DCP:SetWidth(iconSize)
+        DCP:SetHeight(iconSize)
         DCP:SetAlpha(maxAlpha)
     end
 
@@ -1024,7 +1032,11 @@ OnUpdate = function(_,update)
             if (runtimer < fadeInTime) then
                 alpha = maxAlpha * (runtimer / fadeInTime)
             elseif (runtimer >= fadeInTime + holdTime) then
-                alpha = maxAlpha - ( maxAlpha * ((runtimer - holdTime - fadeInTime) / fadeOutTime))
+                if fadeOutTime > 0 then
+                    alpha = maxAlpha - ( maxAlpha * ((runtimer - holdTime - fadeInTime) / fadeOutTime))
+                else
+                    alpha = 0
+                end
             end
             DCP:SetAlpha(alpha)
             local scale = iconSize+(iconSize*((animScale-1)*(runtimer/(fadeInTime+holdTime+fadeOutTime))))
@@ -1215,6 +1227,12 @@ function DCP:CreateOptionsFrame()
         { text = "Close", func = function() DCP:CloseOptionsFrame() end },
         { text = "Test", func = function(self)
             DCP_OptionsFrameButton3:SetText("Unlock")
+            if DCP:IsMouseEnabled() then
+                DCPT:SetTexture(nil)
+                DCPT:SetVertexColor(1,1,1)
+                DCP.TextFrame:SetText(nil)
+                runtimer = 0
+            end
             DCP:EnableMouse(false)
             RefreshLocals()
             tinsert(animating,{"Interface\\Icons\\Spell_Nature_Earthbind",nil,"Spell Name"})
@@ -1232,8 +1250,15 @@ function DCP:CreateOptionsFrame()
                 DCP:EnableMouse(true)
             else
                 DCP:SetAlpha(0)
+                DCPT:SetTexture(nil)
+                DCPT:SetVertexColor(1,1,1)
+                DCP.TextFrame:SetText(nil)
+                runtimer = 0
                 self:SetText("Unlock")
                 DCP:EnableMouse(false)
+                if #animating > 0 or tcount(spellWatching) > 0 or tcount(itemWatching) > 0 or tcount(spellCooldowns) > 0 or tcount(itemCooldowns) > 0 then
+                    DCP:SetScript("OnUpdate", OnUpdate)
+                end
             end end },
         { text = "Defaults", func = function(self)
             for i,v in pairs(defaultSettings) do

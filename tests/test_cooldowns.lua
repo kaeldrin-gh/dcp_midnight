@@ -19,7 +19,12 @@ local function setup(settings, characterSettings, nativeSettings)
         if name then env[name] = f end
         return f
     end
-    function methods:SetScript(key, value) self.scripts[key] = value end
+    function methods:SetScript(key, value)
+        self.scripts[key] = value
+        if value and (key == "OnMouseUp" or key == "OnMouseDown" or key == "OnEnter" or key == "OnLeave") then
+            self.mouse = true
+        end
+    end
     function methods:GetScript(key) return self.scripts[key] end
     function methods:HasFocus() return rawget(self, "focused") == true end
     function methods:SetFocus() self.focused = true end
@@ -1204,36 +1209,36 @@ test("filter window uses an opaque solid background", function()
     assert(frame.backdropColor[4] == 1)
 end)
 
-test("trim icon border is enabled by default, toggles cleanly, persists, and resets on Defaults", function()
+test("trim icon border is disabled by default, toggles cleanly, persists, and resets on Defaults", function()
     local s = setup()
-    assert(s.env.DCP_Saved.trimIconBorder == true)
-    local l, r, t, b = s.icon:GetTexCoord()
-    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
-    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask] == true)
-
-    s:options()
-    local checkbox = s.env.DCP_OptionsFrameTrimBorderCheckButton
-    assert(checkbox:GetChecked() == true)
-
-    checkbox:SetChecked(false)
-    checkbox.scripts.OnClick(checkbox)
     assert(s.env.DCP_Saved.trimIconBorder == false)
-    l, r, t, b = s.icon:GetTexCoord()
+    local l, r, t, b = s.icon:GetTexCoord()
     assert(l == 0 and r == 1 and t == 0 and b == 1)
     assert(not (rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask]))
 
-    local reloaded = setup(s.env.DCP_Saved, s.env.DCP_SavedPerCharacter)
-    assert(reloaded.env.DCP_Saved.trimIconBorder == false)
-    l, r, t, b = reloaded.icon:GetTexCoord()
-    assert(l == 0 and r == 1 and t == 0 and b == 1)
-    assert(not (rawget(reloaded.icon, "masks") and rawget(reloaded.icon, "masks")[reloaded.mask]))
+    s:options()
+    local checkbox = s.env.DCP_OptionsFrameTrimBorderCheckButton
+    assert(checkbox:GetChecked() == false)
 
-    local defaultsButton = s.env.DCP_OptionsFrameButton4
-    defaultsButton.scripts.OnClick(defaultsButton)
-    assert(s.env.DCP_Saved.trimIconBorder == true and checkbox:GetChecked() == true)
+    checkbox:SetChecked(true)
+    checkbox.scripts.OnClick(checkbox)
+    assert(s.env.DCP_Saved.trimIconBorder == true)
     l, r, t, b = s.icon:GetTexCoord()
     assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
     assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask] == true)
+
+    local reloaded = setup(s.env.DCP_Saved, s.env.DCP_SavedPerCharacter)
+    assert(reloaded.env.DCP_Saved.trimIconBorder == true)
+    l, r, t, b = reloaded.icon:GetTexCoord()
+    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
+    assert(rawget(reloaded.icon, "masks") and rawget(reloaded.icon, "masks")[reloaded.mask] == true)
+
+    local defaultsButton = s.env.DCP_OptionsFrameButton4
+    defaultsButton.scripts.OnClick(defaultsButton)
+    assert(s.env.DCP_Saved.trimIconBorder == false and checkbox:GetChecked() == false)
+    l, r, t, b = s.icon:GetTexCoord()
+    assert(l == 0 and r == 1 and t == 0 and b == 1)
+    assert(not (rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask]))
 end)
 
 test("only in combat suppresses out-of-combat pulses while still allowing in-combat pulses and Test preview", function()
@@ -1319,9 +1324,10 @@ test("max opacity updates unlocked preview live and play sound fires once per pu
     local soundBtn = s.env.DCP_OptionsFramePulseSoundButton
     assert(s.env.DCP_Saved.pulseSound == "none" and soundBtn:GetText() == "None")
     s.sounds = {}
+    s.pulses = {}
     s.spells[100] = cooldown(5)
     s:cast(100); s:tick(7)
-    assert(#s.pulses == 1 and #s.sounds == 0)
+    assert(#s.pulses == 1 and s.pulses[1] == 100 and #s.sounds == 0)
 
     -- Selecting next sound previews it immediately and plays it on the next pulse
     soundBtn.scripts.OnClick(soundBtn)
@@ -1339,6 +1345,26 @@ test("max opacity updates unlocked preview live and play sound fires once per pu
     local defaultsButton = s.env.DCP_OptionsFrameButton4
     defaultsButton.scripts.OnClick(defaultsButton)
     assert(s.env.DCP_Saved.pulseSound == "none" and soundBtn:GetText() == "None")
+end)
+
+test("pulse frame starts locked after mouse scripts and Lock clears the placeholder texture", function()
+    local s = setup({pulseSound = "chime"})
+    assert(not s.dcp:IsMouseEnabled(), "DCP must start locked despite OnMouseUp/OnEnter/OnLeave scripts")
+
+    s:options()
+    local unlock = s.env.DCP_OptionsFrameButton3
+    unlock.scripts.OnClick(unlock)
+    assert(s.dcp:IsMouseEnabled() and s.icon:GetTexture() == "Interface\\Icons\\Spell_Nature_Earthbind")
+
+    unlock.scripts.OnClick(unlock)
+    assert(not s.dcp:IsMouseEnabled() and s.icon:GetTexture() == nil)
+
+    s.sounds = {}
+    s.pulses = {}
+    s.spells[250] = cooldown(5)
+    s:cast(250); s:tick(7)
+    assert(#s.pulses == 1 and s.pulses[1] == 250)
+    assert(#s.sounds == 1 and s.sounds[1].id == 3081)
 end)
 
 print(string.format("%d cooldown tests passed", passed))
