@@ -490,30 +490,6 @@ test("floating options remain available without the Settings API", function()
     assert(DCP:RegisterSettingsCategory() == nil)
 end)
 
-test("trim icon border is disabled by default, toggles cleanly, and resets on Defaults", function()
-    assert(DCP_Saved.trimIconBorder == false)
-    local l, r, t, b = DCPT:GetTexCoord()
-    assert(l == 0 and r == 1 and t == 0 and b == 1)
-    assert(not (DCPT.masks and DCPT.masks[DCPT_Mask]))
-
-    SlashCmdList.DOOMCOOLDOWNPULSE()
-    local trim = DCP_OptionsFrameTrimBorderCheckButton
-    assert(trim:GetChecked() == false)
-
-    trim:SetChecked(true)
-    trim:GetScript("OnClick")(trim)
-    assert(DCP_Saved.trimIconBorder == true)
-    l, r, t, b = DCPT:GetTexCoord()
-    assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
-    assert(DCPT.masks and DCPT.masks[DCPT_Mask] == true)
-
-    DCP:ResetSettings()
-    assert(DCP_Saved.trimIconBorder == false and trim:GetChecked() == false)
-    l, r, t, b = DCPT:GetTexCoord()
-    assert(l == 0 and r == 1 and t == 0 and b == 1)
-    assert(not (DCPT.masks and DCPT.masks[DCPT_Mask]))
-end)
-
 test("only in combat suppresses out-of-combat pulses while allowing in-combat pulses and Test", function()
     assert(DCP_Saved.onlyInCombat == false)
     SlashCmdList.DOOMCOOLDOWNPULSE()

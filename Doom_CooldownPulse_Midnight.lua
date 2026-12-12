@@ -1,13 +1,12 @@
 local ADDON_NAME, addon = ...
 ADDON_NAME = ADDON_NAME or "Doom_CooldownPulse_Midnight"
 addon = addon or {}
-local fadeInTime, fadeOutTime, maxAlpha, animScale, iconSize, holdTime, showSpellName, trimIconBorder, onlyInCombat, pulseSoundID, ignoredSpells, invertIgnored, remainingCooldownWhenNotified
+local fadeInTime, fadeOutTime, maxAlpha, animScale, iconSize, holdTime, showSpellName, onlyInCombat, pulseSoundID, ignoredSpells, invertIgnored, remainingCooldownWhenNotified
 local spellCooldowns, itemCooldowns, animating, spellWatching, itemWatching = { }, { }, { }, { }, { }
 local GetTime = GetTime
 local unpack = unpack or table.unpack
 local OnUpdate
 local MINIMUM_FLASH_COOLDOWN = 2.0
-local ICON_BORDER_INSET = 0.11
 local CENTER_SNAP_DISTANCE = 8
 local PULSE_SOUNDS = {
     { key = "none",  label = "None",         id = nil },
@@ -38,7 +37,6 @@ local defaultSettings = {
     holdTime = 0,
     petOverlay = {1,1,1},
     showSpellName = false,
-    trimIconBorder = false,
     onlyInCombat = false,
     pulseSound = "none",
     x = UIParent:GetWidth()*UIParent:GetEffectiveScale()/2,
@@ -118,14 +116,6 @@ DCP.TextFrame:SetTextColor(1,1,1)
 local DCPT = DCP:CreateTexture(nil,"BACKGROUND")
 DCPT:SetAllPoints(DCP)
 
-local DCPT_Mask
-local maskApplied = false
-if DCP.CreateMaskTexture and DCPT.AddMaskTexture and DCPT.RemoveMaskTexture then
-    DCPT_Mask = DCP:CreateMaskTexture()
-    DCPT_Mask:SetAllPoints(DCPT)
-    DCPT_Mask:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\RoundedMask.tga", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-end
-
 -----------------------
 -- Utility Functions --
 -----------------------
@@ -171,7 +161,6 @@ local function RefreshLocals()
     iconSize = DCP_Saved.iconSize
     holdTime = DCP_Saved.holdTime
     showSpellName = DCP_Saved.showSpellName
-    trimIconBorder = DCP_Saved.trimIconBorder == true
     onlyInCombat = DCP_Saved.onlyInCombat == true
     pulseSoundID = GetPulseSoundOption(DCP_Saved.pulseSound).id
     remainingCooldownWhenNotified = DCP_Saved.remainingCooldownWhenNotified
@@ -181,20 +170,6 @@ local function RefreshLocals()
         DCP:SetWidth(iconSize)
         DCP:SetHeight(iconSize)
         DCP:SetAlpha(maxAlpha)
-    end
-
-    if trimIconBorder then
-        DCPT:SetTexCoord(ICON_BORDER_INSET, 1 - ICON_BORDER_INSET, ICON_BORDER_INSET, 1 - ICON_BORDER_INSET)
-        if DCPT_Mask and not maskApplied then
-            DCPT:AddMaskTexture(DCPT_Mask)
-            maskApplied = true
-        end
-    else
-        DCPT:SetTexCoord(0, 1, 0, 1)
-        if DCPT_Mask and maskApplied then
-            DCPT:RemoveMaskTexture(DCPT_Mask)
-            maskApplied = false
-        end
     end
 
     if not showPetCooldowns then
@@ -1137,7 +1112,6 @@ function DCP:RefreshOptionsFrames()
     end
     DCP_OptionsFramePetPulsesCheckButton:SetChecked(DCP_SavedPerCharacter.showPetCooldowns)
     DCP_OptionsFrameSpellNameCheckButton:SetChecked(DCP_Saved.showSpellName == true)
-    DCP_OptionsFrameTrimBorderCheckButton:SetChecked(DCP_Saved.trimIconBorder == true)
     DCP_OptionsFrameOnlyInCombatCheckButton:SetChecked(DCP_Saved.onlyInCombat == true)
     DCP_OptionsFramePulseSoundButton:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
     DCP_OptionsFrameIgnoreTypeButtonBlacklist:SetChecked(not DCP_SavedPerCharacter.invertIgnored)
@@ -1304,7 +1278,7 @@ function DCP:CreateOptionsFrame()
       insets={left=11, right=12, top=12, bottom=11}
     })
     optionsframe:SetWidth(230)
-    optionsframe:SetHeight(750)
+    optionsframe:SetHeight(720)
     optionsframe:SetPoint("CENTER",UIParent)
     optionsframe:EnableMouse(true)
     optionsframe:SetMovable(true)
@@ -1402,22 +1376,8 @@ function DCP:CreateOptionsFrame()
         RefreshLocals()
     end)
 
-    local trimbordertext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
-    trimbordertext:SetPoint("TOPLEFT",spellnametext,"BOTTOMLEFT",0,-18)
-    trimbordertext:SetText("Trim icon border:")
-
-    local trimbordercbt = CreateFrame("CheckButton","DCP_OptionsFrameTrimBorderCheckButton",optionsframe,"UICheckButtonTemplate")
-    trimbordercbt:SetPoint("LEFT",trimbordertext,"RIGHT",6,0)
-    trimbordercbt:SetChecked(DCP_Saved.trimIconBorder == true)
-    trimbordercbt:SetScript("OnClick", function(self)
-        local newState = self:GetChecked() == true
-        self:SetChecked(newState)
-        DCP_Saved.trimIconBorder = newState
-        RefreshLocals()
-    end)
-
     local onlycombattext = optionsframe:CreateFontString(nil,"ARTWORK","GameFontNormalSmall")
-    onlycombattext:SetPoint("TOPLEFT",trimbordertext,"BOTTOMLEFT",0,-18)
+    onlycombattext:SetPoint("TOPLEFT",spellnametext,"BOTTOMLEFT",0,-18)
     onlycombattext:SetText("Only in combat:")
 
     local onlycombatcbt = CreateFrame("CheckButton","DCP_OptionsFrameOnlyInCombatCheckButton",optionsframe,"UICheckButtonTemplate")
