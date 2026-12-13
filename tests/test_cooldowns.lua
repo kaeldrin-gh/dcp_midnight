@@ -1367,4 +1367,20 @@ test("pulse frame starts locked after mouse scripts and Lock clears the placehol
     assert(#s.sounds == 1 and s.sounds[1].id == 3081)
 end)
 
+test("one-time trim migration resets 1.2 saved true once and preserves subsequent opt-in", function()
+    local upgraded = setup({trimIconBorder = true})
+    assert(upgraded.env.DCP_Saved.trimIconBorder == false)
+    assert(upgraded.env.DCP_Saved.trimDefaultMigrated == true)
+
+    upgraded:options()
+    local checkbox = upgraded.env.DCP_OptionsFrameTrimBorderCheckButton
+    checkbox:SetChecked(true)
+    checkbox.scripts.OnClick(checkbox)
+    assert(upgraded.env.DCP_Saved.trimIconBorder == true)
+
+    local reloaded = setup(upgraded.env.DCP_Saved, upgraded.env.DCP_SavedPerCharacter)
+    assert(reloaded.env.DCP_Saved.trimIconBorder == true)
+    assert(reloaded.env.DCP_Saved.trimDefaultMigrated == true)
+end)
+
 print(string.format("%d cooldown tests passed", passed))

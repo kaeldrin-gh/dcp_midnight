@@ -266,8 +266,16 @@ local function InitializeSavedVariables()
     if DCP_Saved.pulseSound == nil and DCP_Saved.playSound == true then
         DCP_Saved.pulseSound = "chime"
     end
+    if not DCP_Saved.trimDefaultMigrated then
+        DCP_Saved.trimIconBorder = false
+        DCP_Saved.trimDefaultMigrated = true
+    end
     MergeTable(DCP_Saved, defaultSettings)
     MergeTable(DCP_SavedPerCharacter, defaultSettingsPerCharacter)
+
+    if type(DCP_Saved.x) ~= "number" or type(DCP_Saved.y) ~= "number" then
+        DCP_Saved.x, DCP_Saved.y = GetScreenCenter()
+    end
 
     if type(DCP_Saved.petOverlay) ~= "table" then
         DCP_Saved.petOverlay = {1,1,1}
@@ -1279,8 +1287,7 @@ function DCP:CreateOptionsFrame()
             DCP_OptionsFrameOnlyInCombatCheckButton:SetChecked(DCP_Saved.onlyInCombat == true)
             DCP_OptionsFramePulseSoundButton:SetText(GetPulseSoundOption(DCP_Saved.pulseSound).label)
             RefreshLocals()
-            DCP:ClearAllPoints()
-            DCP:SetPoint("CENTER",UIParent,"BOTTOMLEFT",DCP_Saved.x,DCP_Saved.y)
+            CenterPulseFrame()
             end },
     }
 
