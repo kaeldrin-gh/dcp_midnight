@@ -132,12 +132,15 @@ DCP.TextFrame:SetTextColor(1,1,1)
 local DCPT = DCP:CreateTexture(nil,"BACKGROUND")
 DCPT:SetAllPoints(DCP)
 
-local DCPT_Mask
-local maskApplied = false
+local DCPT_TrimMask, DCPT_BorderMask, activeMask
 if DCP.CreateMaskTexture and DCPT.AddMaskTexture and DCPT.RemoveMaskTexture then
-    DCPT_Mask = DCP:CreateMaskTexture()
-    DCPT_Mask:SetAllPoints(DCPT)
-    DCPT_Mask:SetTexture("Interface\\AddOns\\" .. addonName .. "\\Media\\RoundedMask.tga", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    DCPT_TrimMask = DCP:CreateMaskTexture()
+    DCPT_TrimMask:SetAllPoints(DCPT)
+    DCPT_TrimMask:SetTexture("Interface\\AddOns\\" .. addonName .. "\\Media\\RoundedMask.tga", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+
+    DCPT_BorderMask = DCP:CreateMaskTexture()
+    DCPT_BorderMask:SetAllPoints(DCPT)
+    DCPT_BorderMask:SetTexture("Interface\\AddOns\\" .. addonName .. "\\Media\\BorderMask.tga", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
 end
 
 -----------------------
@@ -197,18 +200,20 @@ local function RefreshLocals()
         DCP:SetAlpha(maxAlpha)
     end
 
+    local targetMask = trimIconBorder and DCPT_TrimMask or DCPT_BorderMask
     if trimIconBorder then
         DCPT:SetTexCoord(ICON_BORDER_INSET, 1 - ICON_BORDER_INSET, ICON_BORDER_INSET, 1 - ICON_BORDER_INSET)
-        if DCPT_Mask and not maskApplied then
-            DCPT:AddMaskTexture(DCPT_Mask)
-            maskApplied = true
-        end
     else
         DCPT:SetTexCoord(0, 1, 0, 1)
-        if DCPT_Mask and maskApplied then
-            DCPT:RemoveMaskTexture(DCPT_Mask)
-            maskApplied = false
+    end
+    if targetMask ~= activeMask then
+        if activeMask then
+            DCPT:RemoveMaskTexture(activeMask)
         end
+        if targetMask then
+            DCPT:AddMaskTexture(targetMask)
+        end
+        activeMask = targetMask
     end
 
     if not showPetCooldowns then

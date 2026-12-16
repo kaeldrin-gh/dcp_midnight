@@ -82,7 +82,12 @@ local function setup(settings, characterSettings, nativeSettings)
     end
     function methods:CreateMaskTexture()
         local mask = frame()
-        if self == state.frames[1] then state.mask = mask end
+        if self == state.frames[1] then
+            state.masks = state.masks or {}
+            table.insert(state.masks, mask)
+            state.trimMask = state.masks[1]
+            state.borderMask = state.masks[2]
+        end
         return mask
     end
     function methods:AddMaskTexture(mask)
@@ -1214,7 +1219,8 @@ test("trim icon border is disabled by default, toggles cleanly, persists, and re
     assert(s.env.DCP_Saved.trimIconBorder == false)
     local l, r, t, b = s.icon:GetTexCoord()
     assert(l == 0 and r == 1 and t == 0 and b == 1)
-    assert(not (rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask]))
+    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.borderMask] == true)
+    assert(not rawget(s.icon, "masks")[s.trimMask])
 
     s:options()
     local checkbox = s.env.DCP_OptionsFrameTrimBorderCheckButton
@@ -1225,20 +1231,23 @@ test("trim icon border is disabled by default, toggles cleanly, persists, and re
     assert(s.env.DCP_Saved.trimIconBorder == true)
     l, r, t, b = s.icon:GetTexCoord()
     assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
-    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask] == true)
+    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.trimMask] == true)
+    assert(not rawget(s.icon, "masks")[s.borderMask])
 
     local reloaded = setup(s.env.DCP_Saved, s.env.DCP_SavedPerCharacter)
     assert(reloaded.env.DCP_Saved.trimIconBorder == true)
     l, r, t, b = reloaded.icon:GetTexCoord()
     assert(l == 0.11 and r == 0.89 and t == 0.11 and b == 0.89)
-    assert(rawget(reloaded.icon, "masks") and rawget(reloaded.icon, "masks")[reloaded.mask] == true)
+    assert(rawget(reloaded.icon, "masks") and rawget(reloaded.icon, "masks")[reloaded.trimMask] == true)
+    assert(not rawget(reloaded.icon, "masks")[reloaded.borderMask])
 
     local defaultsButton = s.env.DCP_OptionsFrameButton4
     defaultsButton.scripts.OnClick(defaultsButton)
     assert(s.env.DCP_Saved.trimIconBorder == false and checkbox:GetChecked() == false)
     l, r, t, b = s.icon:GetTexCoord()
     assert(l == 0 and r == 1 and t == 0 and b == 1)
-    assert(not (rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.mask]))
+    assert(rawget(s.icon, "masks") and rawget(s.icon, "masks")[s.borderMask] == true)
+    assert(not rawget(s.icon, "masks")[s.trimMask])
 end)
 
 test("only in combat suppresses out-of-combat pulses while still allowing in-combat pulses and Test preview", function()
